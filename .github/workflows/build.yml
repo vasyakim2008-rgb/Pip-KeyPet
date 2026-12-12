@@ -1,0 +1,50 @@
+name: Pip AI Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Build ESP32 firmware
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.5
+          target: esp32s3
+          path: firmware
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pip-Firmware
+          path: firmware/build/**/*.bin
+
+  simulator:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: '4.0.10'
+
+      - name: Install Ninja
+        run: sudo apt-get install -y ninja-build
+
+      - name: Build real WASM simulator
+        run: |
+          emcmake cmake -S sim -B build-web -G Ninja
+          cmake --build build-web
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pip-Simulator
+          path: sim/web/
