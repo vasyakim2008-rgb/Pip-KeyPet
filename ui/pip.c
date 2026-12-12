@@ -1025,6 +1025,88 @@ static void touch_cb(lv_event_t *e)
     }
 }
 
+/* Pip AI: shared LVGL prototype. No network or audio recording yet. */
+static lv_obj_t *ai_button, *ai_capsule, *ai_base, *ai_stem, *ai_bars[7];
+static unsigned ai_state;
+static uint32_t ai_since;
+static lv_obj_t *ai_part(lv_obj_t *parent, int w, int h, int x, int y)
+{
+    lv_obj_t *o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(o, w, h);
+    lv_obj_align(o, LV_ALIGN_CENTER, x, y);
+    lv_obj_set_style_bg_color(o, lv_color_hex(0xDADADA), 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(o, 4, 0);
+    return o;
+}
+static void ai_show(unsigned state)
+{
+    ai_state = state;
+    ai_since = lv_tick_get();
+    lv_obj_t *parts[] = {ai_capsule, ai_base, ai_stem};
+    for (int i = 0; i < 3; i++) {
+        if (state) lv_obj_add_flag(parts[i], LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_remove_flag(parts[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    for (int i = 0; i < 7; i++) {
+        if (state) lv_obj_remove_flag(ai_bars[i], LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(ai_bars[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    if (state == 1) pip_react(PIP_CURIOUS, 3, "ai-demo-listen");
+    if (state == 2) pip_react(PIP_SKEPTICAL, 2, "ai-demo-think");
+    if (state == 3) pip_react(PIP_HAPPY, 3, "ai-demo-reply");
+}
+static void ai_click(lv_event_t *e)
+{
+    (void)e;
+    if (!pip_display_on()) { pip_wake(); return; }
+    pip_seen();
+    ai_show(ai_state ? 0 : 1);
+}
+static void ai_tick(lv_timer_t *t)
+{
+    (void)t;
+    if (!ai_state) return;
+    if (!pip_display_on() || lv_screen_active() != lv_obj_get_parent(ai_button)) { ai_show(0); return; }
+    uint32_t ms = lv_tick_elaps(ai_since);
+    if (ms >= (ai_state == 2 ? 1800u : 3000u)) { ai_show((ai_state + 1) % 4); return; }
+    uint32_t color = ai_state == 1 ? 0x79E5BA : 0xA3BFFF;
+    for (int i = 0; i < 7; i++) {
+        int h = ai_state == 2 ? 6 : 6 + (int)(22 * fabsf(sinf(ms * .009f + i * .85f)));
+        lv_obj_set_height(ai_bars[i], h);
+        lv_obj_align(ai_bars[i], LV_ALIGN_CENTER, (i - 3) * 9, 0);
+        lv_obj_set_style_bg_color(ai_bars[i], lv_color_hex(color), 0);
+        lv_obj_set_style_bg_opa(ai_bars[i], ai_state == 2 && (i % 3 != (ms / 180) % 3) ? LV_OPA_30 : LV_OPA_COVER, 0);
+    }
+}
+static void ai_create(lv_obj_t *parent)
+{
+    ai_button = lv_obj_create(parent);
+    lv_obj_remove_style_all(ai_button);
+    lv_obj_set_size(ai_button, 84, 64);
+    lv_obj_align(ai_button, LV_ALIGN_BOTTOM_MID, 0, -34);
+    lv_obj_remove_flag(ai_button, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_flag(ai_button, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(ai_button, ai_click, LV_EVENT_CLICKED, NULL);
+    ai_capsule = ai_part(ai_button, 14, 25, 0, -6);
+    lv_obj_set_style_bg_opa(ai_capsule, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(ai_capsule, 2, 0);
+    lv_obj_set_style_border_color(ai_capsule, lv_color_hex(0xDADADA), 0);
+    lv_obj_set_style_radius(ai_capsule, 7, 0);
+    ai_base = ai_part(ai_button, 25, 17, 0, 3);
+    lv_obj_set_style_bg_opa(ai_base, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(ai_base, 2, 0);
+    lv_obj_set_style_border_color(ai_base, lv_color_hex(0xDADADA), 0);
+    lv_obj_set_style_border_side(ai_base, LV_BORDER_SIDE_LEFT | LV_BORDER_SIDE_RIGHT | LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_set_style_radius(ai_base, 8, 0);
+    ai_stem = ai_part(ai_button, 2, 9, 0, 15);
+    for (int i = 0; i < 7; i++) ai_bars[i] = ai_part(ai_button, 4, 8, (i - 3) * 9, 0);
+    ai_show(0);
+    lv_timer_create(ai_tick, 60, NULL);
+}
+
 void pip_create(lv_obj_t *parent)
 {
     lv_obj_set_style_bg_color(parent, lv_color_black(), 0);
@@ -1086,6 +1168,7 @@ void pip_create(lv_obj_t *parent)
     s.text = lv_label_create(parent);
     lv_obj_set_style_text_font(s.text, &lv_font_montserrat_48, 0);
     lv_label_set_text(s.text, "");
+    ai_create(parent);
     s.open.x = 1;
     s.react_mood = -1;
     s.auto_mood = true;
