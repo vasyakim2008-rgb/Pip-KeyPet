@@ -188,6 +188,54 @@ const { default: createPip } = await import('./pip.js' + bust);
 const M = await createPip({ locateFile: p => p + bust });
 M._sim_init((Math.random() * 2 ** 31) >>> 0);
 
+/* Pip AI v0.2: browser speech bridge, no API key. */
+const aiPanel = document.createElement('section');
+aiPanel.style.cssText = 'padding:16px;margin:12px;border:1px solid #444;border-radius:12px;color:inherit';
+aiPanel.innerHTML = '<strong>Pip AI / голосовой тест</strong><p id="ai-status" role="status">Готов</p><p id="ai-text"></p><button id="ai-start">Начать разговор</button> <button id="ai-stop">Отмена</button>';
+document.body.append(aiPanel);
+const aiStatus = aiPanel.querySelector('#ai-status'), aiText = aiPanel.querySelector('#ai-text');
+let recognition = null, generation = 0, timeout = null;
+const setAI = n => M._pip_ai_set_state?.(n);
+function stopAI(message = 'Готов') {
+  generation++; clearTimeout(timeout);
+  if (recognition) { try { recognition.abort(); } catch {} recognition = null; }
+  window.speechSynthesis?.cancel(); setAI(0); aiStatus.textContent = message;
+}
+function startAI() {
+  stopAI(); aiText.textContent = '';
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { aiStatus.textContent = 'Браузер не поддерживает распознавание. Открой в Chrome.'; return; }
+  const id = generation;
+  const r = recognition = new SR(); r.lang = 'ru-RU'; r.interimResults = true; r.continuous = false;
+  setAI(1); aiStatus.textContent = 'Слушаю…';
+  timeout = setTimeout(() => { if (id === generation) stopAI('Время ожидания истекло'); }, 25000);
+  let final = false;
+  r.onresult = e => {
+    if (id !== generation || final) return;
+    const result = e.results[e.results.length - 1];
+    aiText.textContent = result[0].transcript;
+    if (!result.isFinal) return;
+    final = true; clearTimeout(timeout); setAI(2); aiStatus.textContent = 'Речь распознана';
+    const reply = /привет/i.test(result[0].transcript) ? 'Привет! Я Пип.' : 'Я услышал: ' + result[0].transcript;
+    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) { stopAI('Синтез речи недоступен'); return; }
+    const u = new SpeechSynthesisUtterance(reply); u.lang = 'ru-RU';
+    const v = speechSynthesis.getVoices().find(v => /^ru[-_]/i.test(v.lang)); if (v) u.voice = v;
+    u.onstart = () => { if (id === generation) { setAI(3); aiStatus.textContent = 'Отвечаю…'; } };
+    u.onend = () => { if (id === generation) stopAI('Готов'); };
+    u.onerror = () => { if (id === generation) stopAI('Ошибка озвучивания'); };
+    timeout = setTimeout(() => { if (id === generation) stopAI('Озвучивание завершено по таймауту'); }, 45000);
+    speechSynthesis.speak(u);
+  };
+  r.onerror = e => { if (id === generation && !final) stopAI('Ошибка микрофона: ' + e.error); };
+  r.onend = () => { if (id === generation && !final) stopAI('Речь не распознана. Попробуй снова.'); };
+  try { r.start(); } catch(e) { stopAI('Не удалось запустить микрофон: ' + e.message); }
+}
+window.addEventListener('pip-ai-toggle', e => e.detail ? stopAI() : startAI());
+aiPanel.querySelector('#ai-start').onclick = startAI;
+aiPanel.querySelector('#ai-stop').onclick = () => stopAI();
+window.addEventListener('pagehide', () => stopAI());
+
+
 /* ---------- the pet: a wall clock (with fast-forward) and persistence in localStorage ---------- */
 const TZ = -new Date().getTimezoneOffset();
 const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } },
