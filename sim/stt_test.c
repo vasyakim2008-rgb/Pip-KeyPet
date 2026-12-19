@@ -84,6 +84,17 @@ int main(void)
     assert(pip_stt_set_key("")); assert(!pip_tts_start(100)); pip_tts_snapshot(&tts); assert(tts.error==PIP_STT_ERR_KEY);
     assert(!pip_tts_replay(100));
     int16_t silent[8] = {0}; assert(!pip_tts_render(silent,8,16000));
-    puts("STT, DeepSeek and TTS WAV contracts passed");
+    pip_chat_history_t history = {0};
+    pip_chat_history_push(&history, "q1", "a1");
+    pip_chat_history_push(&history, "q2", "a2");
+    pip_chat_history_push(&history, "q3", "a3");
+    assert(history.count==2 && !strcmp(history.pairs[0].question,"q2") && !strcmp(history.pairs[1].answer,"a3"));
+    pip_chat_history_push(&history, "", "ignored");
+    assert(history.count==2 && !strcmp(history.pairs[1].answer,"a3"));
+    assert(pip_dialog_history_begin());
+    assert(!pip_chat_set_key("new-key") && !pip_stt_set_key("new-stt-key"));
+    pip_dialog_history_end();
+    assert(pip_chat_set_key("new-key") && pip_stt_set_key("new-stt-key"));
+    puts("STT, DeepSeek, TTS WAV and dialogue history contracts passed");
 }
 

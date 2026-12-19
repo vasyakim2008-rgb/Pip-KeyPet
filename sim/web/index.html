@@ -192,7 +192,7 @@ M._sim_init((Math.random() * 2 ** 31) >>> 0);
 /* Pip AI v0.2: browser speech bridge, no API key. */
 const aiPanel = document.createElement('section');
 aiPanel.style.cssText = 'padding:16px;margin:12px;border:1px solid #444;border-radius:12px;color:inherit';
-aiPanel.innerHTML = '<strong>Pip AI v0.9.0 / диагностика</strong><p id="ai-status" role="status">Готов</p><p id="ai-text"></p><p id="ai-diag"></p><meter id="ai-level" min="0" max="100" value="0" style="width:100%"></meter><button id="ai-start">Начать разговор</button> <button id="ai-stop">Отмена</button>';
+aiPanel.innerHTML = '<strong>Pip AI v0.10.0 / диагностика</strong><p id="ai-status" role="status">Готов</p><p id="ai-text"></p><p id="ai-diag"></p><meter id="ai-level" min="0" max="100" value="0" style="width:100%"></meter><button id="ai-start">Начать разговор</button> <button id="ai-stop">Отмена</button>';
 document.body.append(aiPanel);
 const aiStatus = aiPanel.querySelector('#ai-status'), aiText = aiPanel.querySelector('#ai-text');
 let recognition = null, generation = 0, timeout = null, apiRequest = null;
@@ -205,6 +205,7 @@ function releaseMic() {
   if (micCtx) { micCtx.close().catch(()=>{}); micCtx = null; } meter.value = 0;
 }
 async function probeMic() {
+  M._sim_dialog_abort?.();
   stopRecording(true);
   stopAI(); const id = generation; diag.textContent = 'Запрашиваю доступ…';
   timeout = setTimeout(()=>{if(id===generation) stopAI('Нет ответа на запрос микрофона');},15000);
@@ -228,6 +229,7 @@ function stopAI(message = 'Готов') {
   window.speechSynthesis?.cancel(); setAI(0); aiStatus.textContent = message;
 }
 function startAI(source = 'Кнопка') {
+  M._sim_dialog_abort?.();
   stopRecording(true);
   stopAI(); log.textContent = ''; trace(source + '; userActivation=' + (navigator.userActivation?.isActive ?? 'unknown')); aiText.textContent = '';
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -261,7 +263,7 @@ window.addEventListener('pip-ai-toggle', e => { if (e.detail === 1) { trace('LVG
 const probeButton=document.createElement('button');probeButton.textContent='Проверить микрофон';probeButton.onclick=probeMic;aiPanel.append(' ',probeButton);
 aiPanel.querySelector('#ai-start').onclick = () => startAI('Кнопка браузера');
 aiPanel.querySelector('#ai-stop').onclick = () => stopAI();
-const ttsButton=document.createElement('button'); ttsButton.textContent='Проверить голос'; aiPanel.append(' ',ttsButton); ttsButton.onclick=()=>{stopAI(); if(!window.speechSynthesis || !window.SpeechSynthesisUtterance){aiStatus.textContent='Синтез недоступен';return;} const id=generation; const u=new SpeechSynthesisUtterance('Привет! Я '+field('name').value+'.'); configureVoice(u); u.onstart=()=>{if(id===generation){setAI(3);aiStatus.textContent='Говорю';}};u.onend=()=>{if(id===generation)stopAI('Проверка голоса завершена');};u.onerror=e=>{if(id===generation)stopAI('Ошибка голоса: '+e.error);}; timeout=setTimeout(()=>{if(id===generation)stopAI('Таймаут голоса');},15000);speechSynthesis.speak(u);};
+const ttsButton=document.createElement('button'); ttsButton.textContent='Проверить голос'; aiPanel.append(' ',ttsButton); ttsButton.onclick=()=>{M._sim_dialog_abort?.();stopAI(); if(!window.speechSynthesis || !window.SpeechSynthesisUtterance){aiStatus.textContent='Синтез недоступен';return;} const id=generation; const u=new SpeechSynthesisUtterance('Привет! Я '+field('name').value+'.'); configureVoice(u); u.onstart=()=>{if(id===generation){setAI(3);aiStatus.textContent='Говорю';}};u.onend=()=>{if(id===generation)stopAI('Проверка голоса завершена');};u.onerror=e=>{if(id===generation)stopAI('Ошибка голоса: '+e.error);}; timeout=setTimeout(()=>{if(id===generation)stopAI('Таймаут голоса');},15000);speechSynthesis.speak(u);};
 
 const apiBox = document.createElement('section');
 apiBox.style.cssText='display:grid;gap:8px;margin-top:16px';
@@ -286,7 +288,7 @@ apiBox.innerHTML=`<details hidden><summary>Внутренние параметр
 aiPanel.append(apiBox);
 const sttBox = document.createElement('details');
 sttBox.style.cssText = 'margin-top:16px';
-sttBox.innerHTML = '<summary>Deepgram — распознавание и голос Максима</summary><p>Ключ только до перезагрузки. Введи тестовый ключ и открой «Настройки → Микрофон» на Пипе.</p><input type="password" autocomplete="off" placeholder="API-ключ Deepgram" maxlength="128" style="width:100%"><button>Сохранить / удалить пустым</button><p role="status"></p>';
+sttBox.innerHTML = '<summary>Deepgram — распознавание и голос Максима</summary><p>Ключ только до перезагрузки. Введи тестовый ключ и открой «Настройки → Микрофон» на Пипе. В диалоге распознавание и озвучка идут по этому ключу.</p><input type="password" autocomplete="off" placeholder="API-ключ Deepgram" maxlength="128" style="width:100%"><button>Сохранить / удалить пустым</button><p role="status"></p>';
 aiPanel.append(sttBox);
 sttBox.querySelector('button').onclick = () => {
   const input = sttBox.querySelector('input'), status = sttBox.querySelector('[role=status]');
@@ -352,7 +354,7 @@ async function answerAI(question,id){
     u.onstart=()=>{if(id===generation){setAI(3);aiStatus.textContent='Отвечаю…';}};u.onend=()=>{if(id===generation)stopAI('Готов');};u.onerror=()=>{if(id===generation)stopAI('Ответ получен, ошибка озвучивания');};timeout=setTimeout(()=>{if(id===generation)stopAI('Таймаут озвучивания');},45000);speechSynthesis.speak(u);
   }catch(e){if(id===generation)stopAI(e.name==='AbortError'?'Таймаут API': 'Ошибка API: '+e.message);}
 }
-field('send').onclick=()=>{const q=field('question').value.trim();if(!q)return;stopAI();aiText.textContent=q;answerAI(q,generation);};
+field('send').onclick=()=>{M._sim_dialog_abort?.();const q=field('question').value.trim();if(!q)return;stopAI();aiText.textContent=q;answerAI(q,generation);};
 
 
 const nativePrefs=[['provider',['demo','deepseek','openai','gemini','custom']],['lang',['ru-RU','en-US']],['rate',['0.8','1','1.2']],['pitch',['0.8','1','1.2']],['speak',[false,true]],['memory',[false,true]],['wait',['15','30','60']],['volume',['0.25','0.5','0.75','1']]];
@@ -385,7 +387,7 @@ syncNativePrefs();
 window.addEventListener('pagehide', () => stopAI());
 
 /* Local recorder for the on-screen Microphone settings page.
-   Only opened by an explicit tap; PCM goes straight into WASM RAM, never to a server. */
+   Opened by an explicit tap or a bounded active dialogue; the recorder only feeds local WASM RAM. */
 let recordGeneration = 0, recordStream = null, recordCtx = null, recordNode = null, recordSource = null;
 function stopRecording(cancel = false) {
   ++recordGeneration;
@@ -393,7 +395,7 @@ function stopRecording(cancel = false) {
   if (recordSource) { recordSource.disconnect(); recordSource = null; }
   recordStream?.getTracks().forEach(t => t.stop());
   recordStream = null;
-  if (recordCtx) { recordCtx.close().catch(() => {}); recordCtx = null; }
+  if (recordCtx) { if (recordCtx !== audioCtx) recordCtx.close().catch(() => {}); recordCtx = null; }
   if (cancel && M._sim_rec_active()) M._sim_rec_cancel();
 }
 async function startRecording() {
@@ -401,7 +403,8 @@ async function startRecording() {
   stopAI();
   const id = recordGeneration;
   try {
-    const ctx = recordCtx = new AudioContext();
+    // Reuse the playback context unlocked by the first user gesture; never close it between dialogue turns.
+    const ctx = recordCtx = audioCtx || new AudioContext();
     const resumed = ctx.resume().catch(() => {});
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true}

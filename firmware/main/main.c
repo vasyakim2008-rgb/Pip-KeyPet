@@ -508,7 +508,11 @@ static void audio_task(void *arg)
             continue;
         }
         if (!open) open = true, esp_codec_dev_open(spk, &fs), esp_codec_dev_set_out_vol(spk, 70);
-        if (!recorded) voice_render(buf, 256);
+        if (!recorded) {
+            voice_render(buf, 256);
+            /* Drain pet chirps silently during actual speech capture. */
+            if (pip_rec_wanted()) memset(buf, 0, sizeof buf);
+        }
         esp_codec_dev_write(spk, buf, sizeof buf);
     }
 }

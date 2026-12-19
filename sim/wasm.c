@@ -6,6 +6,7 @@
 #include "theme.h"
 #include "voice.h"
 #include "recorder.h"
+#include "recorder_ui.h"
 #include "stt.h"
 #include <emscripten.h>
 #include <stdio.h>
@@ -82,7 +83,10 @@ EMSCRIPTEN_KEEPALIVE int16_t *sim_audio(int n)
 {
     if (n < 0) n = 0;
     if (n > 8192) n = 8192;
-    if (!pip_rec_render(audio_buf, (size_t)n, audio_rate) && !pip_tts_render(audio_buf, (size_t)n, audio_rate)) voice_render(audio_buf, n);
+    if (!pip_rec_render(audio_buf, (size_t)n, audio_rate) && !pip_tts_render(audio_buf, (size_t)n, audio_rate)) {
+        voice_render(audio_buf, n);
+        if (pip_rec_wanted()) memset(audio_buf, 0, (size_t)n * sizeof audio_buf[0]);
+    }
     return audio_buf;
 }
 EMSCRIPTEN_KEEPALIVE int16_t *sim_rec_buffer(void) { return rec_input; }
@@ -111,7 +115,8 @@ EMSCRIPTEN_KEEPALIVE int sim_chat_key_save(void)
     memset(stt_key_input, 0, sizeof stt_key_input);
     return ok;
 }
-EMSCRIPTEN_KEEPALIVE void sim_stt_cancel(void) { pip_stt_cancel(); }
+EMSCRIPTEN_KEEPALIVE void sim_stt_cancel(void) { recorder_ui_external_cancel(); pip_stt_cancel(); }
+EMSCRIPTEN_KEEPALIVE void sim_dialog_abort(void) { recorder_ui_external_cancel(); }
 EMSCRIPTEN_KEEPALIVE int sim_rec_active(void) { return pip_rec_wanted(); }
 EMSCRIPTEN_KEEPALIVE void sim_say(int sound) { voice_say(sound); }
 EMSCRIPTEN_KEEPALIVE int sim_voice_count(void) { return VOICE_COUNT; }

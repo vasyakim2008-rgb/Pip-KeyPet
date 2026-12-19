@@ -129,3 +129,16 @@ bool pip_tts_wav_parse(const uint8_t *wav, size_t length, size_t *offset, size_t
     }
     return false;
 }
+
+void pip_chat_history_push(pip_chat_history_t *h, const char *question, const char *answer)
+{
+    if (!h || !question || !question[0] || !answer || !answer[0]) return;
+    if (h->count >= PIP_DIALOG_HISTORY_PAIRS) {
+        memmove(h->pairs, h->pairs+1, (PIP_DIALOG_HISTORY_PAIRS-1u)*sizeof h->pairs[0]);
+        h->count = PIP_DIALOG_HISTORY_PAIRS-1u;
+    }
+    pip_chat_pair_t *p = &h->pairs[h->count++];
+    memset(p, 0, sizeof *p);
+    pip_stt_text_copy(p->question, sizeof p->question, question);
+    pip_stt_text_copy(p->answer, sizeof p->answer, answer);
+}

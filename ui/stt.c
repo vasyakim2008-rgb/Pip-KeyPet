@@ -27,12 +27,14 @@ typedef struct {
     unsigned id;
     uint8_t *wav;
     size_t length, capacity;
-    bool chat, tts;
+    bool chat, tts, dialogue;
+    pip_chat_history_t *history;
     char key[PIP_STT_KEY_MAX + 1];
 } stt_job_t;
 
 static pip_stt_snapshot_t s;
 static pip_chat_snapshot_t chat;
+static pip_chat_history_t *dialog_history;
 static pip_tts_snapshot_t speech;
 static uint8_t *speech_wav;
 static size_t speech_length, speech_offset, speech_samples;
@@ -45,7 +47,7 @@ static char token[PIP_STT_KEY_MAX + 1], chat_token[PIP_STT_KEY_MAX + 1];
 static unsigned generation;
 #if defined(ESP_PLATFORM) || defined(__EMSCRIPTEN__)
 static unsigned active_id;
-static bool active_chat, active_tts;
+static bool active_chat, active_tts, active_dialogue;
 #endif
 
 static void wipe(void *ptr, size_t bytes);
@@ -108,6 +110,31 @@ static void wipe(void *ptr, size_t bytes)
 {
     volatile unsigned char *p = ptr;
     while (bytes--) *p++ = 0;
+}
+static void clear_history(void)
+{
+    if (dialog_history) { wipe(dialog_history, sizeof *dialog_history); free(dialog_history); dialog_history = NULL; }
+}
+bool pip_dialog_history_begin(void)
+{
+    if (!lock()) return false;
+    if (s.busy) { unlock(); return false; }
+    clear_history();
+#if defined(ESP_PLATFORM) || defined(__EMSCRIPTEN__)
+    dialog_history = large_alloc(sizeof *dialog_history);
+#else
+    dialog_history = malloc(sizeof *dialog_history);
+#endif
+    if (dialog_history) memset(dialog_history, 0, sizeof *dialog_history);
+    bool ok = dialog_history != NULL;
+    unlock();
+    return ok;
+}
+void pip_dialog_history_end(void)
+{
+    if (!lock()) return;
+    clear_history();
+    unlock();
 }
 static void clear_result(void)
 {
@@ -186,7 +213,7 @@ static void fail_chat(pip_stt_error_t error)
 bool pip_chat_set_key(const char *key)
 {
     if (!key || (key[0] && !pip_stt_key_valid(key)) || !lock()) return false;
-    if (s.busy) { unlock(); return false; }
+    if (s.busy || dialog_history) { unlock(); return false; }
 #ifdef ESP_PLATFORM
     if (!store_key("pipllm", PIP_CHAT_KEY_ADDRESS, key)) { unlock(); return false; }
 #endif
@@ -214,7 +241,7 @@ static void fail(pip_stt_error_t error)
 bool pip_stt_set_key(const char *key)
 {
     if (!key || (key[0] && !pip_stt_key_valid(key)) || !lock()) return false;
-    if (s.busy) { unlock(); return false; }
+    if (s.busy || dialog_history) { unlock(); return false; }
 #ifdef ESP_PLATFORM
     /* On the physical device, a deliberate save/delete persists. */
     if (!store_key("pipcfg", PIP_KEY_ADDRESS, key)) { unlock(); return false; }
@@ -240,6 +267,7 @@ static void delete_job(stt_job_t *j)
 {
     if (!j) return;
     if (j->wav) { wipe(j->wav, j->capacity); free(j->wav); }
+    if (j->history) { wipe(j->history, sizeof *j->history); free(j->history); }
     wipe(j, sizeof *j);
     free(j);
 }
@@ -281,6 +309,7 @@ static void complete(unsigned id, pip_stt_error_t error, int code, const char *t
             if (error == PIP_STT_ERR_NONE && text && text[0]) {
                 pip_stt_text_copy(chat.reply, sizeof chat.reply, text);
                 chat.state = PIP_STT_DONE;
+                if (active_dialogue && dialog_history) pip_chat_history_push(dialog_history, s.transcript, chat.reply);
             } else {
                 chat.state = PIP_STT_ERROR;
                 chat.error = error == PIP_STT_ERR_NONE ? PIP_STT_ERR_EMPTY : error;
@@ -324,28 +353,33 @@ static bool clock_ready(void)
     esp_netif_sntp_deinit();
     return time(NULL) >= 1735689600;
 }
-static char *chat_body(const char *question)
+static bool add_message(cJSON *messages, const char *role, const char *text)
+{
+    cJSON *item = cJSON_CreateObject();
+    if (!item) return false;
+    if (!cJSON_AddItemToArray(messages, item)) { cJSON_Delete(item); return false; }
+    return cJSON_AddStringToObject(item, "role", role) && cJSON_AddStringToObject(item, "content", text);
+}
+static char *chat_body(const stt_job_t *j)
 {
     char *body = NULL;
     cJSON *root = cJSON_CreateObject();
     if (!root) return NULL;
-    cJSON *messages, *thinking, *system, *user;
+    cJSON *messages, *thinking;
     if (!cJSON_AddStringToObject(root, "model", PIP_CHAT_MODEL) ||
         !cJSON_AddNumberToObject(root, "max_tokens", PIP_CHAT_MAX_TOKENS) ||
         !cJSON_AddBoolToObject(root, "stream", false) ||
         !(thinking = cJSON_AddObjectToObject(root, "thinking")) ||
         !cJSON_AddStringToObject(thinking, "type", "disabled") ||
-        !(messages = cJSON_AddArrayToObject(root, "messages"))) goto done;
-    system = cJSON_CreateObject();
-    if (!system) goto done;
-    if (!cJSON_AddItemToArray(messages, system)) { cJSON_Delete(system); goto done; }
-    if (!cJSON_AddStringToObject(system, "role", "system") ||
-        !cJSON_AddStringToObject(system, "content", PIP_CHAT_SYSTEM)) goto done;
-    user = cJSON_CreateObject();
-    if (!user) goto done;
-    if (!cJSON_AddItemToArray(messages, user)) { cJSON_Delete(user); goto done; }
-    if (!cJSON_AddStringToObject(user, "role", "user") ||
-        !cJSON_AddStringToObject(user, "content", question)) goto done;
+        !(messages = cJSON_AddArrayToObject(root, "messages")) ||
+        !add_message(messages, "system", PIP_CHAT_SYSTEM)) goto done;
+    if (j->history) {
+        for (unsigned i=0; i<j->history->count && i<PIP_DIALOG_HISTORY_PAIRS; ++i) {
+            if (!add_message(messages, "user", j->history->pairs[i].question) ||
+                !add_message(messages, "assistant", j->history->pairs[i].answer)) goto done;
+        }
+    }
+    if (!add_message(messages, "user", (const char *)j->wav)) goto done;
     body = cJSON_PrintUnformatted(root);
 done:
     cJSON_Delete(root);
@@ -382,7 +416,7 @@ static void worker(void *arg)
     if (!r.data) { error = PIP_STT_ERR_MEMORY; goto done; }
     r.data[0] = 0;
     if (j->chat || j->tts) {
-        body = j->tts ? speech_body((const char *)j->wav) : chat_body((const char *)j->wav);
+        body = j->tts ? speech_body((const char *)j->wav) : chat_body(j);
         if (!body) { error = PIP_STT_ERR_MEMORY; goto done; }
     }
     esp_http_client_config_t config = {
@@ -441,7 +475,7 @@ EM_JS(void, browser_abort, (), {
 });
 /* JS copies the buffer and the key before C wipes its own job.
    kind: 0 OK, 1 network/timeout, 2 invalid reply, 3 HTTP rejection. */
-EM_JS(void, browser_request, (unsigned id, int is_chat, const char *url, const char *key, const uint8_t *wav, int len, char *out, int cap, const char *system_prompt, const char *model, int max_tokens), {
+EM_JS(void, browser_request, (unsigned id, int is_chat, const char *url, const char *key, const uint8_t *wav, int len, char *out, int cap, const char *system_prompt, const char *model, int max_tokens, const char *context, int context_count, int stride), {
     const data = HEAPU8.slice(wav, wav + len);
     const endpoint = UTF8ToString(url), secret = UTF8ToString(key);
     const controller = new AbortController();
@@ -456,9 +490,16 @@ EM_JS(void, browser_request, (unsigned id, int is_chat, const char *url, const c
     };
     (async () => {
         try {
-            const payload = is_chat ? JSON.stringify({model: UTF8ToString(model), max_tokens, stream: false,
-                thinking: {type:"disabled"}, messages:[{role:"system",content:UTF8ToString(system_prompt)},
-                    {role:"user",content:new TextDecoder().decode(data)}]}) : data;
+            let payload = data;
+            if (is_chat) {
+                const messages = [{role:"system",content:UTF8ToString(system_prompt)}];
+                for (let i=0; i<context_count && i<2; ++i) {
+                    messages.push({role:"user",content:UTF8ToString(context+i*stride*2)},
+                        {role:"assistant",content:UTF8ToString(context+i*stride*2+stride)});
+                }
+                messages.push({role:"user",content:new TextDecoder().decode(data)});
+                payload = JSON.stringify({model:UTF8ToString(model),max_tokens,stream:false,thinking:{type:"disabled"},messages});
+            }
             const res = await fetch(endpoint, {method: "POST", redirect: "error", credentials: "omit",
                 signal: controller.signal, headers: {"Authorization": (is_chat ? "Bearer " : "Token ") + secret,
                     "Content-Type": is_chat ? "application/json" : "audio/wav"}, body: payload});
@@ -579,7 +620,7 @@ bool pip_stt_start(void)
     j->length = PIP_STT_WAV_HEADER + n * 2;
     strcpy(j->key, token);
     j->id = active_id = ++generation;
-    active_chat = active_tts = false;
+    active_chat = active_tts = active_dialogue = false;
     clear_result();
     clear_chat();
     s.busy = true;
@@ -591,7 +632,7 @@ bool pip_stt_start(void)
     unlock();
 #else
     unlock();
-    browser_request(j->id, 0, PIP_STT_URL, j->key, j->wav, (int)j->length, browser_out, sizeof browser_out, PIP_CHAT_SYSTEM, PIP_CHAT_MODEL, PIP_CHAT_MAX_TOKENS);
+    browser_request(j->id, 0, PIP_STT_URL, j->key, j->wav, (int)j->length, browser_out, sizeof browser_out, PIP_CHAT_SYSTEM, PIP_CHAT_MODEL, PIP_CHAT_MAX_TOKENS, NULL, 0, PIP_STT_TEXT_MAX);
     delete_job(j);
 #endif
     return true;
@@ -614,11 +655,12 @@ void pip_chat_cancel(void)
     clear_chat();
     unlock();
 }
-bool pip_chat_start(void)
+static bool chat_start(bool use_history)
 {
     if (!lock()) return false;
     if (s.busy) { unlock(); return false; }
     if (!chat.key_set) { fail_chat(PIP_STT_ERR_KEY); unlock(); return false; }
+    if (use_history && !dialog_history) { fail_chat(PIP_STT_ERR_MEMORY); unlock(); return false; }
 #if !defined(ESP_PLATFORM) && !defined(__EMSCRIPTEN__)
     fail_chat(PIP_STT_ERR_UNAVAILABLE);
     unlock();
@@ -633,6 +675,12 @@ bool pip_chat_start(void)
     stt_job_t *j = calloc(1, sizeof *j);
     if (!j) { fail_chat(PIP_STT_ERR_MEMORY); unlock(); return false; }
     j->chat = true;
+    j->dialogue = use_history;
+    if (use_history && dialog_history->count) {
+        j->history = large_alloc(sizeof *j->history);
+        if (!j->history) { delete_job(j); fail_chat(PIP_STT_ERR_MEMORY); unlock(); return false; }
+        memcpy(j->history, dialog_history, sizeof *j->history);
+    }
     j->length = strlen(s.transcript);
     j->capacity = j->length + 1;
     j->wav = large_alloc(j->capacity);
@@ -642,6 +690,7 @@ bool pip_chat_start(void)
     j->id = active_id = ++generation;
     active_chat = true;
     active_tts = false;
+    active_dialogue = use_history;
     clear_chat();
     s.busy = true;
     chat.state = PIP_STT_RUNNING;
@@ -653,12 +702,15 @@ bool pip_chat_start(void)
 #else
     unlock();
     browser_request(j->id, 1, PIP_CHAT_URL, j->key, j->wav, (int)j->length, browser_out, sizeof browser_out,
-        PIP_CHAT_SYSTEM, PIP_CHAT_MODEL, PIP_CHAT_MAX_TOKENS);
+        PIP_CHAT_SYSTEM, PIP_CHAT_MODEL, PIP_CHAT_MAX_TOKENS,
+        j->history ? (const char *)j->history->pairs : NULL, j->history ? j->history->count : 0, PIP_STT_TEXT_MAX);
     delete_job(j);
 #endif
     return true;
 #endif
 }
+bool pip_chat_start(void) { return chat_start(false); }
+bool pip_chat_start_dialog(void) { return chat_start(true); }
 
 void pip_tts_stop(void)
 {
@@ -705,7 +757,7 @@ static bool start_speech(const char *preview, unsigned volume)
     clear_speech();
     speech_volume = volume > 100 ? 100 : volume;
     j->id = active_id = ++generation;
-    active_tts = true; active_chat = false;
+    active_tts = true; active_chat = active_dialogue = false;
     s.busy = true;
     speech.state = PIP_TTS_LOADING;
 #ifdef ESP_PLATFORM

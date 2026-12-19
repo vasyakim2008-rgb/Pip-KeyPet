@@ -1341,12 +1341,12 @@ void pip_ai_settings_page(lv_obj_t *scr, int page)
         ai_row("API-ключ", ai_edit_click, 2);
         ai_note("Ключ только до закрытия страницы.");
 #else
-        ai_note("DeepSeek через Микрофон → Спросить.");
+        ai_note("DeepSeek через Микрофон → Диалог.");
 #endif
     } else if (page == 1) {
         ai_option_row(AI_LANG);
         ai_option_row(AI_WAIT);
-        ai_row("Запись и распознавание", ai_open_recorder, 0);
+        ai_row("Запись и диалог", ai_open_recorder, 0);
 #ifdef __EMSCRIPTEN__
         ai_note("Web Speech / Deepgram");
         ai_row("Проверить микрофон", ai_action_click, 0);
@@ -1381,7 +1381,7 @@ void pip_ai_settings_page(lv_obj_t *scr, int page)
         ai_row("Очистить память", ai_action_click, 3);
 #endif
     } else {
-        ai_note("Pip AI v0.9.0");
+        ai_note("Pip AI v0.10.0");
         ai_note("Pip-KeyPet / NovikovVisuals");
 #ifdef __EMSCRIPTEN__
         ai_note("WASM / Web Speech");

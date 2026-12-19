@@ -29,3 +29,8 @@ void pip_stt_text_copy(char *out, size_t capacity, const char *text);
 #define PIP_TTS_CAP (PIP_TTS_RATE * PIP_TTS_MAX_SECONDS * 2u + 4096u)
 /* Verify PCM16 mono WAV, never play error JSON or unsupported audio. */
 bool pip_tts_wav_parse(const uint8_t *wav, size_t length, size_t *offset, size_t *samples);
+
+#define PIP_DIALOG_HISTORY_PAIRS 2u
+typedef struct { char question[PIP_STT_TEXT_MAX], answer[PIP_STT_TEXT_MAX]; } pip_chat_pair_t;
+typedef struct { unsigned count; pip_chat_pair_t pairs[PIP_DIALOG_HISTORY_PAIRS]; } pip_chat_history_t;
+void pip_chat_history_push(pip_chat_history_t *history, const char *question, const char *answer);

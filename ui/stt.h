@@ -48,3 +48,8 @@ bool pip_tts_replay(unsigned volume);
 void pip_tts_stop(void);
 void pip_tts_snapshot(pip_tts_snapshot_t *out);
 bool pip_tts_render(int16_t *out, size_t count, unsigned rate);
+
+/* Only the explicitly started dialogue uses two prior turn pairs in RAM. */
+bool pip_dialog_history_begin(void);
+void pip_dialog_history_end(void);
+bool pip_chat_start_dialog(void);

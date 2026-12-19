@@ -5,7 +5,7 @@ import {readFile} from 'node:fs/promises';
 const c = await readFile(new URL('../ui/stt.c',import.meta.url),'utf8');
 const body = c.match(/EM_JS\(void, browser_request, [^\n]+, \{\n([\s\S]*?)\n\}\);/);
 assert(body, 'browser bridge missing');
-const heap = new Uint8Array(4096), encoder = new TextEncoder(), decoder = new TextDecoder();
+const heap = new Uint8Array(16384), encoder = new TextEncoder(), decoder = new TextDecoder();
 function put(ptr,s) { heap.set(encoder.encode(s),ptr); heap[ptr+encoder.encode(s).length]=0; }
 function read(ptr) { return decoder.decode(heap.slice(ptr, heap.indexOf(0,ptr))); }
 put(0,'https://api.deepseek.com/chat/completions');
@@ -15,6 +15,7 @@ put(400,'Отвечай кратко.');
 put(500,'deepseek-flash');
 let sent = 0, answer;
 const window = {};
+let expectedHistory = [];
 const fakeFetch = async (url,options)=>{
   sent++;
   assert.equal(url,'https://api.deepseek.com/chat/completions');
@@ -26,17 +27,29 @@ const fakeFetch = async (url,options)=>{
   assert.equal(data.max_tokens,200);
   assert.equal(data.thinking.type,'disabled');
   assert.equal(data.stream,false);
-  assert.equal(data.messages[1].content,'Привет, Пип!');
+  assert.deepEqual(data.messages.slice(1,-1),expectedHistory);
+  assert.equal(data.messages.at(-1).content,'Привет, Пип!');
   return {status:200,text:async()=>JSON.stringify({choices:[{message:{content:'Привет!'}}]})};
 };
-const bridge = new Function('id','is_chat','url','key','wav','len','out','cap','system_prompt','model','max_tokens','HEAPU8','UTF8ToString','window','Module','fetch',body[1]);
+const bridge = new Function('id','is_chat','url','key','wav','len','out','cap','system_prompt','model','max_tokens','context','context_count','stride','HEAPU8','UTF8ToString','window','Module','fetch',body[1]);
 const done = new Promise((resolve,reject)=>{
   const Module={_pip_stt_browser_complete:(id,kind,code)=>{
     try { assert.equal(id,1); assert.equal(kind,0); assert.equal(code,200); answer=read(1000); resolve(); } catch(e){reject(e);}
   }};
-  bridge(1,1,0,100,200,encoder.encode('Привет, Пип!').length,1000,1024,400,500,200,heap,read,window,Module,fakeFetch);
+  bridge(1,1,0,100,200,encoder.encode('Привет, Пип!').length,1000,1024,400,500,200,0,0,1024,heap,read,window,Module,fakeFetch);
 });
 await done;
 assert.equal(sent,1);
 assert.equal(answer,'Привет!');
-console.log('DeepSeek browser request contract passed (mock HTTP)');
+put(4096,'Первый вопрос'); put(5120,'Первый ответ');
+put(6144,'Второй вопрос'); put(7168,'Второй ответ');
+expectedHistory=[{role:'user',content:'Первый вопрос'},{role:'assistant',content:'Первый ответ'},
+    {role:'user',content:'Второй вопрос'},{role:'assistant',content:'Второй ответ'}];
+await new Promise((resolve,reject)=>{
+  const Module={_pip_stt_browser_complete:(id,kind,code)=>{
+    try { assert.equal(id,2); assert.equal(kind,0); assert.equal(code,200); assert.equal(read(1000),'Привет!'); resolve(); } catch(e){reject(e);}
+  }};
+  bridge(2,1,0,100,200,encoder.encode('Привет, Пип!').length,1000,1024,400,500,200,4096,2,1024,heap,read,window,Module,fakeFetch);
+});
+assert.equal(sent,2);
+console.log('DeepSeek browser request contract and bounded history passed (mock HTTP)');

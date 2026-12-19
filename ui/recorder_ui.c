@@ -1,5 +1,6 @@
 #include "recorder_ui.h"
 #include "recorder.h"
+#include "dialog.h"
 #include "stt.h"
 #include "pip.h"
 #include "shell.h"
@@ -16,6 +17,11 @@ EM_JS(void, browser_capture, (int enabled), {
 static struct {
     lv_obj_t *status, *detail, *duration, *meter, *record, *play;
     lv_obj_t *screen, *recognize, *key, *overlay, *input, *hint, *chat_text, *tts_status, *tts_button;
+    lv_obj_t *dialog_button, *dialog_status, *dialog_note, *dialog_text, *dialog_toggle;
+    pip_dialog_t dialogue;
+    bool dialog_mode;
+    const char *dialog_error;
+    char dialog_message[PIP_STT_TEXT_MAX*2+32];
     lv_timer_t *timer;
     bool result_shown, chat_key, chat_view, auto_spoken;
     uint32_t last_input;
@@ -24,6 +30,8 @@ static struct {
 } v;
 static pip_chat_snapshot_t ui_chat; /* UI thread only; avoid another 1 KB on its stack */
 static void tick(lv_timer_t *t);
+static const char *stt_error(pip_stt_error_t e);
+static void dialog_action(pip_dialog_action_t action);
 static void source(bool on)
 {
     if (v.source_on == on) return;
@@ -31,6 +39,20 @@ static void source(bool on)
 #ifdef __EMSCRIPTEN__
     browser_capture(on);
 #endif
+}
+static void dialog_cleanup(void)
+{
+    source(false);
+    pip_rec_cancel();
+    pip_stt_cancel();
+    pip_dialog_history_end();
+}
+void recorder_ui_external_cancel(void)
+{
+    if (v.dialog_mode && pip_dialog_active(&v.dialogue)) {
+        pip_dialog_end(&v.dialogue, DLG_REASON_STOP);
+        dialog_cleanup();
+    }
 }
 static void record(lv_event_t *e)
 {
@@ -72,6 +94,12 @@ static void label(lv_obj_t *o, const char *txt)
 static void close_overlay(lv_event_t *e)
 {
     (void)e;
+    if (v.dialog_mode) {
+        recorder_ui_external_cancel();
+        v.dialog_mode = false;
+        v.dialog_status = v.dialog_note = v.dialog_text = v.dialog_toggle = NULL;
+        memset(v.dialog_message, 0, sizeof v.dialog_message);
+    }
     if (v.chat_view) {
         pip_tts_stop();
         pip_chat_snapshot(&ui_chat);
@@ -248,6 +276,194 @@ static const char *stt_error(pip_stt_error_t e)
     default: return "Повтори попытку";
     }
 }
+static const char *dialog_rec_error(pip_rec_error_t e)
+{
+    return e == PIP_REC_ERR_NO_INPUT ? "Нет доступа к микрофону" :
+        e == PIP_REC_ERR_MEMORY ? "Недостаточно памяти" :
+        e == PIP_REC_ERR_FORMAT ? "Неверный формат аудио" : "Не удалось записать";
+}
+static void dialog_fail(const char *error)
+{
+    v.dialog_error = error;
+    pip_dialog_end(&v.dialogue, DLG_REASON_ERROR);
+    dialog_cleanup();
+}
+static void dialog_action(pip_dialog_action_t action)
+{
+    switch (action) {
+    case DLG_RECORD:
+        source(false);
+        pip_stt_cancel(); /* clears previous audio/reply, not dialogue history */
+        pip_rec_cancel();
+        if (!pip_rec_start()) { dialog_fail("Не удалось начать запись"); return; }
+        v.received = 0;
+        v.last_input = lv_tick_get();
+        source(true);
+        break;
+    case DLG_RECOGNIZE: {
+        source(false);
+        if (!pip_stt_start()) {
+            pip_stt_snapshot_t st;
+            pip_stt_snapshot(&st);
+            dialog_fail(stt_error(st.error));
+        }
+        break;
+    }
+    case DLG_ASK:
+        if (!pip_chat_start_dialog()) {
+            pip_chat_snapshot(&ui_chat);
+            dialog_fail(ui_chat.error == PIP_STT_ERR_KEY ? "Нужен ключ DeepSeek" :
+                ui_chat.error == PIP_STT_ERR_NETWORK ? "Нет связи с DeepSeek" : stt_error(ui_chat.error));
+        }
+        break;
+    case DLG_SPEAK:
+        if (!pip_tts_start(pip_ai_voice_volume())) {
+            pip_tts_snapshot_t t;
+            pip_tts_snapshot(&t);
+            dialog_fail(stt_error(t.error));
+        }
+        break;
+    case DLG_FINISH: dialog_cleanup(); break;
+    default: break;
+    }
+}
+static void dialog_update(const pip_rec_snapshot_t *in, const pip_stt_snapshot_t *st)
+{
+    if (!v.dialog_mode) return;
+    if (pip_dialog_active(&v.dialogue)) {
+        pip_dialog_event_t event = DLG_WAIT;
+        pip_tts_snapshot_t tts;
+        switch (v.dialogue.phase) {
+        case DLG_LISTEN:
+            if (in->state == PIP_REC_READY) event = DLG_OK;
+            else if (in->state == PIP_REC_ERROR) {
+                event = in->error == PIP_REC_ERR_NO_SPEECH ? DLG_SILENT : DLG_ERROR;
+                v.dialog_error = dialog_rec_error(in->error);
+            } else if (in->state != PIP_REC_WAITING && in->state != PIP_REC_RECORDING) {
+                event = DLG_ERROR; v.dialog_error = "Запись остановлена";
+            }
+            break;
+        case DLG_STT:
+            if (st->state == PIP_STT_DONE) {
+                snprintf(v.dialog_message, sizeof v.dialog_message, "Ты: %s", st->transcript);
+                event = pip_dialog_stop_phrase(st->transcript) ? DLG_VOICE_STOP : DLG_OK;
+            } else if (st->state != PIP_STT_RUNNING) { event = DLG_ERROR; v.dialog_error = stt_error(st->error); }
+            break;
+        case DLG_CHAT:
+            pip_chat_snapshot(&ui_chat);
+            if (ui_chat.state == PIP_STT_DONE) {
+                snprintf(v.dialog_message, sizeof v.dialog_message, "Ты: %s\n\nПип: %s", st->transcript, ui_chat.reply);
+                event = DLG_OK;
+            } else if (ui_chat.state != PIP_STT_RUNNING) {
+                event = DLG_ERROR;
+                v.dialog_error = ui_chat.error == PIP_STT_ERR_NETWORK ? "Нет связи с DeepSeek" :
+                    ui_chat.error == PIP_STT_ERR_SERVICE ? "Ошибка DeepSeek" :
+                    ui_chat.error == PIP_STT_ERR_KEY ? "Нужен ключ DeepSeek" : stt_error(ui_chat.error);
+            }
+            break;
+        case DLG_TTS:
+            pip_tts_snapshot(&tts);
+            if (tts.state == PIP_TTS_READY) event = DLG_OK;
+            else if (tts.state != PIP_TTS_PLAYING && tts.state != PIP_TTS_LOADING) {
+                event = DLG_ERROR; v.dialog_error = tts.error == PIP_STT_ERR_REPLY ? "Не удалось получить аудио" : stt_error(tts.error);
+            }
+            break;
+        default: break;
+        }
+        pip_dialog_action_t action = pip_dialog_step(&v.dialogue, lv_tick_get(), event);
+        if (v.dialogue.reason == DLG_REASON_ERROR && event == DLG_WAIT) v.dialog_error = "Время ожидания истекло";
+        dialog_action(action);
+    }
+    const char *status = "Готов к диалогу";
+    switch (v.dialogue.phase) {
+    case DLG_LISTEN: status = in->state == PIP_REC_RECORDING ? "Записываю…" : "Слушаю…"; break;
+    case DLG_STT: status = "Распознаю…"; break;
+    case DLG_CHAT: status = "Думаю…"; break;
+    case DLG_TTS: {
+        pip_tts_snapshot_t t;
+        pip_tts_snapshot(&t);
+        status = t.state == PIP_TTS_PLAYING ? "Говорю…" : "Готовлю голос…";
+        break;
+    }
+    case DLG_GUARD: status = "Пауза…"; break;
+    case DLG_ENDED:
+        status = v.dialogue.reason == DLG_REASON_SILENT ? "Не слышу тебя" :
+            v.dialogue.reason == DLG_REASON_LIMIT ? "Лимит сеанса" :
+            v.dialogue.reason == DLG_REASON_ERROR ? "Диалог остановлен" : "Диалог завершён";
+        break;
+    default: break;
+    }
+    label(v.dialog_status, status);
+    if (v.dialog_message[0]) label(v.dialog_text, v.dialog_message);
+    char note[96];
+    if (v.dialog_error && (v.dialogue.phase == DLG_IDLE || v.dialogue.reason == DLG_REASON_ERROR))
+        snprintf(note, sizeof note, "%s", v.dialog_error);
+    else if (pip_dialog_active(&v.dialogue))
+        snprintf(note, sizeof note, "Реплики: %u/%u", v.dialogue.turns, PIP_DIALOG_MAX_TURNS);
+    else if (v.dialogue.phase == DLG_ENDED)
+        snprintf(note, sizeof note, "Реплик: %u/%u · микрофон выкл.", v.dialogue.turns, PIP_DIALOG_MAX_TURNS);
+    else snprintf(note, sizeof note, "До %u реплик · запросы платные", PIP_DIALOG_MAX_TURNS);
+    label(v.dialog_note, note);
+    label(lv_obj_get_child(v.dialog_toggle, 0), pip_dialog_active(&v.dialogue) ? "Стоп" : "Начать");
+    lv_obj_set_state(v.dialog_toggle, LV_STATE_DISABLED, !pip_dialog_active(&v.dialogue) && st->busy);
+}
+static void dialog_toggle(lv_event_t *e)
+{
+    (void)e;
+    if (pip_dialog_active(&v.dialogue)) {
+        pip_dialog_end(&v.dialogue, DLG_REASON_STOP);
+        dialog_cleanup();
+        tick(NULL);
+        return;
+    }
+    pip_stt_snapshot_t st;
+    pip_stt_snapshot(&st);
+    pip_chat_snapshot(&ui_chat);
+    if (st.busy) return;
+    if (!st.key_set || !ui_chat.key_set) {
+        v.dialogue = (pip_dialog_t){0};
+        v.dialog_error = !st.key_set ? "Нужен ключ Deepgram" : "Нужен ключ DeepSeek";
+        tick(NULL);
+        return;
+    }
+    pip_stt_cancel();
+    pip_rec_cancel();
+    if (!pip_dialog_history_begin()) {
+        v.dialogue = (pip_dialog_t){0};
+        v.dialog_error = "Недостаточно памяти";
+        tick(NULL);
+        return;
+    }
+    v.dialog_error = NULL;
+    snprintf(v.dialog_message, sizeof v.dialog_message, "Скажи фразу после «Слушаю…». Для выхода: «Пип, стоп».");
+    label(v.dialog_text, v.dialog_message);
+    dialog_action(pip_dialog_begin(&v.dialogue, lv_tick_get(), pip_ai_speak_enabled()));
+    tick(NULL);
+}
+static void open_dialog(lv_event_t *e)
+{
+    (void)e;
+    if (v.overlay) return;
+    pip_stt_snapshot_t st;
+    pip_stt_snapshot(&st);
+    if (st.busy) return;
+    source(false); pip_rec_cancel(); pip_stt_cancel(); pip_dialog_history_end();
+    v.dialog_mode = true;
+    v.dialogue = (pip_dialog_t){0};
+    v.dialog_error = NULL;
+    v.dialog_message[0]=0;
+    lv_obj_t *o = new_overlay();
+    th_text_at(o, th->body, th->text, "Диалог с Пипом", -1, 42);
+    v.dialog_status = th_text_at(o, th->body, th->text, "Готов к диалогу", -1, 83);
+    v.dialog_text = text_area(o, "Нажми «Начать». Пип будет отвечать сам. Скажи «Пип, стоп» для выхода.", 164);
+    lv_obj_align(lv_obj_get_parent(v.dialog_text), LV_ALIGN_TOP_MID, 0, 123);
+    v.dialog_note = th_text_at(o, th->small, th->dim, "", -1, 300);
+    lv_obj_set_width(v.dialog_note, 310);
+    lv_obj_set_style_text_align(v.dialog_note, LV_TEXT_ALIGN_CENTER, 0);
+    v.dialog_toggle = th_button_at(o, 77, 355, 147, "Начать", true, dialog_toggle);
+    th_button_at(o, 242, 355, 147, "Назад", false, close_overlay);
+    tick(NULL);
+}
 static void tick(lv_timer_t *t)
 {
     (void)t;
@@ -285,6 +501,7 @@ static void tick(lv_timer_t *t)
     }
     pip_stt_snapshot_t st;
     pip_stt_snapshot(&st);
+    dialog_update(&in, &st);
     if (v.chat_view && v.chat_text) {
         pip_chat_snapshot(&ui_chat);
         const char *msg = ui_chat.state == PIP_STT_DONE ? ui_chat.reply : "DeepSeek отвечает…";
@@ -336,6 +553,7 @@ static void tick(lv_timer_t *t)
     lv_obj_set_state(v.play, LV_STATE_DISABLED, st.busy || (in.state != PIP_REC_READY && in.state != PIP_REC_PLAYING));
     lv_obj_set_state(v.recognize, LV_STATE_DISABLED, st.busy || in.state != PIP_REC_READY);
     lv_obj_set_state(v.key, LV_STATE_DISABLED, st.busy || active);
+    lv_obj_set_state(v.dialog_button, LV_STATE_DISABLED, st.busy || active || in.state == PIP_REC_PLAYING);
     label(lv_obj_get_child(v.recognize, 0), st.state == PIP_STT_DONE ? "Текст" : "Распознать");
     label(lv_obj_get_child(v.key, 0), st.key_set ? "Ключ задан" : "API-ключ");
 }
@@ -344,6 +562,7 @@ void recorder_ui_open(lv_obj_t *screen)
     memset(&v, 0, sizeof v);
     pip_rec_cancel();
     pip_stt_cancel();
+    pip_dialog_history_end();
     v.screen = screen;
     th_text_at(screen, th->body, th->text, "Микрофон", -1, 40);
     v.status = th_text_at(screen, th->body, th->text, "", -1, 82);
@@ -361,7 +580,8 @@ void recorder_ui_open(lv_obj_t *screen)
     v.play = th_button_at(screen, 242, 247, 147, "Слушать", false, play);
     v.recognize = th_button_at(screen, 77, 302, 147, "Распознать", true, recognize);
     v.key = th_button_at(screen, 242, 302, 147, "API-ключ", false, open_key);
-    th_button_at(screen, 168, 361, 130, "Назад", false, back);
+    v.dialog_button = th_button_at(screen, 77, 361, 147, "Диалог", true, open_dialog);
+    th_button_at(screen, 242, 361, 147, "Назад", false, back);
     tick(NULL);
     v.timer = lv_timer_create(tick, 100, NULL);
 }
@@ -371,6 +591,7 @@ void recorder_ui_close(void)
     source(false);
     pip_rec_cancel(); /* no recording survives leaving the screen */
     pip_stt_cancel();
+    pip_dialog_history_end();
     close_overlay(NULL);
     memset(&v, 0, sizeof v);
     memset(&ui_chat, 0, sizeof ui_chat);
@@ -379,7 +600,7 @@ bool recorder_ui_button(int id)
 {
     if (v.overlay) {
         if (id == PIP_BTN_BOOT) { close_overlay(NULL); return true; }
-        if (id == PIP_BTN_PWR) { if (v.input) save_key(NULL); else close_overlay(NULL); return true; }
+        if (id == PIP_BTN_PWR) { if (v.dialog_mode) dialog_toggle(NULL); else if (v.input) save_key(NULL); else close_overlay(NULL); return true; }
     }
     if (id == PIP_BTN_PWR) { record(NULL); return true; }
     return false;
