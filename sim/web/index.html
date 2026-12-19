@@ -191,7 +191,7 @@ M._sim_init((Math.random() * 2 ** 31) >>> 0);
 /* Pip AI v0.2: browser speech bridge, no API key. */
 const aiPanel = document.createElement('section');
 aiPanel.style.cssText = 'padding:16px;margin:12px;border:1px solid #444;border-radius:12px;color:inherit';
-aiPanel.innerHTML = '<strong>Pip AI v0.4.1 / диагностика</strong><p id="ai-status" role="status">Готов</p><p id="ai-text"></p><p id="ai-diag"></p><meter id="ai-level" min="0" max="100" value="0" style="width:100%"></meter><button id="ai-start">Начать разговор</button> <button id="ai-stop">Отмена</button>';
+aiPanel.innerHTML = '<strong>Pip AI v0.4.2 / диагностика</strong><p id="ai-status" role="status">Готов</p><p id="ai-text"></p><p id="ai-diag"></p><meter id="ai-level" min="0" max="100" value="0" style="width:100%"></meter><button id="ai-start">Начать разговор</button> <button id="ai-stop">Отмена</button>';
 document.body.append(aiPanel);
 const aiStatus = aiPanel.querySelector('#ai-status'), aiText = aiPanel.querySelector('#ai-text');
 let recognition = null, generation = 0, timeout = null, apiRequest = null;
@@ -230,9 +230,10 @@ function startAI(source = 'Кнопка') {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { aiStatus.textContent = 'Браузер не поддерживает распознавание. Открой в Chrome.'; return; }
   const id = generation;
+  setAI(1);
   let r; try { r = recognition = new SR(); } catch(e) { stopAI('Ошибка создания API: '+e.message); return; } r.lang = field('lang').value; r.interimResults = true; r.continuous = false;
   diag.textContent = 'Ожидаю запуска речевого API'; aiStatus.textContent = 'Подключаю распознавание…';
-  r.onstart = () => { trace('start'); if(id===generation){setAI(1); aiStatus.textContent='Слушаю…';diag.textContent='Речевой API запущен';} };
+  r.onstart = () => { if(id!==generation)return; trace('start'); if(id===generation){setAI(1); aiStatus.textContent='Слушаю…';diag.textContent='Речевой API запущен';} };
   r.onaudiostart = () => { trace('audiostart'); if(id===generation) diag.textContent='Аудиозахват начался'; };
   r.onsoundstart = () => trace('soundstart');
   r.onsoundend = () => trace('soundend');
@@ -249,11 +250,11 @@ function startAI(source = 'Кнопка') {
     final = true; clearTimeout(timeout); setAI(2); aiStatus.textContent = 'Речь распознана';
     answerAI(result[0].transcript, id);
   };
-  r.onerror = e => { trace('error: '+e.error+' '+(e.message||'')); if (id === generation && !final) stopAI('Ошибка распознавания: ' + e.error); };
-  r.onend = () => { trace('end'); if (id === generation && !final) stopAI('Речь не распознана. Попробуй снова.'); };
+  r.onerror = e => { if(id!==generation)return; trace('error: '+e.error+' '+(e.message||'')); if (id === generation && !final) stopAI('Ошибка распознавания: ' + e.error); };
+  r.onend = () => { if(id!==generation)return; trace('end'); if (id === generation && !final) stopAI('Речь не распознана. Попробуй снова.'); };
   try { r.start(); trace('start() вызван'); } catch(e) { stopAI('Не удалось запустить микрофон: ' + e.message); }
 }
-window.addEventListener('pip-ai-toggle', e => { if (e.detail) { trace('LVGL: stop'); stopAI(); } else startAI('LVGL: start'); });
+window.addEventListener('pip-ai-toggle', e => { if (e.detail === 1) { trace('LVGL: stop'); stopAI(); } else if (e.detail === 0) startAI('LVGL: start'); });
 const probeButton=document.createElement('button');probeButton.textContent='Проверить микрофон';probeButton.onclick=probeMic;aiPanel.append(' ',probeButton);
 aiPanel.querySelector('#ai-start').onclick = () => startAI('Кнопка браузера');
 aiPanel.querySelector('#ai-stop').onclick = () => stopAI();
@@ -261,7 +262,7 @@ const ttsButton=document.createElement('button'); ttsButton.textContent='Про�
 
 const apiBox = document.createElement('section');
 apiBox.style.cssText='display:grid;gap:8px;margin-top:16px';
-apiBox.innerHTML=`<details open><summary>⚙ Настройки Пипа</summary>
+apiBox.innerHTML=`<details hidden><summary>Внутренние параметры</summary>
 <label>Провайдер <select id="ai-provider"><option value="demo">Демо (без ключа)</option><option value="deepseek">DeepSeek</option><option value="openai">OpenAI</option><option value="gemini">Gemini (совместимый API)</option><option value="custom">OpenAI-совместимый API</option></select></label>
 <label>URL API <input id="ai-url" type="url" style="width:100%" placeholder="https://api.deepseek.com/chat/completions"></label>
 <label>Модель <input id="ai-model" style="width:100%" placeholder="deepseek-chat"></label>
@@ -275,7 +276,7 @@ apiBox.innerHTML=`<details open><summary>⚙ Настройки Пипа</summar
 <label>Голос <select id="ai-voice"><option value="">Автоматически</option></select></label>
 <label>Скорость <input id="ai-rate" type="range" min="0.5" max="2" step="0.1" value="1"></label>
 <label>Высота <input id="ai-pitch" type="range" min="0.5" max="2" step="0.1" value="1"></label>
-<label>Громкость <input id="ai-volume" type="range" min="0" max="1" step="0.1" value="1"></label>
+<label>Громкость <input id="ai-volume" type="range" min="0" max="1" step="0.05" value="1"></label>
 <label><input id="ai-memory" type="checkbox" checked> Контекст текущего сеанса</label>
 <button id="ai-clear">Очистить память</button> <button id="ai-save">Сохранить настройки</button><p id="ai-saved" role="status"></p></details>
 <textarea id="ai-question" rows="2" placeholder="Напиши Пипу сообщение"></textarea><button id="ai-send">Отправить</button><p id="ai-reply" style="white-space:pre-wrap;overflow-wrap:anywhere" role="status"></p>`;
@@ -316,9 +317,30 @@ async function answerAI(question,id){
 field('send').onclick=()=>{const q=field('question').value.trim();if(!q)return;stopAI();aiText.textContent=q;answerAI(q,generation);};
 
 
-const nativePrefs=[['provider',['demo','deepseek','openai','gemini','custom']],['lang',['ru-RU','en-US']],['rate',['0.8','1','1.2']],['pitch',['0.8','1','1.2']],['speak',[false,true]],['memory',[false,true]]];
-function syncNativePrefs(){nativePrefs.forEach(([k,opts],i)=>{const el=field(k);const v=el.type==='checkbox'?el.checked:el.value;const n=opts.indexOf(v);if(n>=0)M._pip_ai_pref_sync?.(i,n);});}
+const nativePrefs=[['provider',['demo','deepseek','openai','gemini','custom']],['lang',['ru-RU','en-US']],['rate',['0.8','1','1.2']],['pitch',['0.8','1','1.2']],['speak',[false,true]],['memory',[false,true]],['wait',['15','30','60']],['volume',['0.25','0.5','0.75','1']]];
+function syncNativePrefs(){nativePrefs.forEach(([k,opts],i)=>{const el=field(k);const v=el.type==='checkbox'?el.checked:el.value;let n=opts.indexOf(v);if(n<0 && ['rate','pitch','volume'].includes(k)){n=opts.reduce((best,x,j)=>Math.abs(Number(x)-Number(v))<Math.abs(Number(opts[best])-Number(v))?j:best,0);el.value=opts[n];}if(n>=0)M._pip_ai_pref_sync?.(i,n);});}
 window.addEventListener('pip-ai-pref',e=>{const entry=nativePrefs[e.detail.key];if(!entry)return;const [k,opts]=entry;const v=opts[e.detail.value];if(v===undefined)return;const el=field(k);if(el.type==='checkbox')el.checked=v;else el.value=v;el.dispatchEvent(new Event('change'));field('save').click();});
+// The controls above are backing storage only; the user edits them in LVGL.
+const nativeText=['url','model','key','name','personality'];
+window.pipAIReadText = i => i===5 ? (field('voice').selectedOptions[0]?.textContent || 'Автоматически') : (i===2 ? '' : (nativeText[i] ? field(nativeText[i]).value : ''));
+window.addEventListener('pip-ai-text',e=>{
+  const k=nativeText[e.detail.key]; if(!k)return;
+  const el=field(k); el.value=String(e.detail.value);
+  el.dispatchEvent(new Event('change'));
+  field('save').click();
+  aiStatus.textContent=k==='key'?'Ключ обновлён на текущий сеанс':'Настройки обновлены';
+});
+window.addEventListener('pip-ai-action',e=>{
+  if(e.detail===0)probeMic();
+  else if(e.detail===1){
+    const el=field('voice'); if(el.options.length>1){
+      el.selectedIndex=(el.selectedIndex+1)%el.options.length;
+      el.dispatchEvent(new Event('change'));field('save').click();
+    }
+    aiStatus.textContent='Голос: '+(el.selectedOptions[0]?.textContent||'Автоматически');
+  } else if(e.detail===2)ttsButton.click();
+  else if(e.detail===3)field('clear').click();
+});
 for(const [k] of nativePrefs)field(k).addEventListener('change',syncNativePrefs);
 syncNativePrefs();
 
