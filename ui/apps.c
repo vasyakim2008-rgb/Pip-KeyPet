@@ -9,6 +9,7 @@
 #include "shell.h"
 #include "theme.h"
 #include "voice.h"
+#include "wifi_ui.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -2331,6 +2332,7 @@ const app_t apps[] = {
     /* Settings children, contiguous for the original list navigation. */
     {.id = "style", .name = "Стиль", .icon = ICON_THEME, .color = 0x3CD3FE, .open = style_open, .button = style_button, .group = "settings"},
     {.id = "bt", .name = "Bluetooth", .icon = ICON_BT, .color = 0x0A84FF, .open = phone_bt_open, .close = phone_bt_close, .group = "settings"},
+    {.id = "wifi", .name = "Wi-Fi", .icon = ICON_WIFI, .color = 0x0A84FF, .open = wifi_ui_open, .close = wifi_ui_close, .button = wifi_ui_button, .vertical = true, .awake = true, .group = "settings"},
     {.id = "ai", .name = "Нейросеть", .icon = ICON_PIP, .open = settings_ai, .close = pip_ai_settings_close, .button = pip_ai_settings_button, .vertical = true, .awake = true, .group = "settings"},
     {.id = "stt", .name = "Распознавание", .icon = ICON_NOISE, .open = settings_stt, .close = pip_ai_settings_close, .button = pip_ai_settings_button, .vertical = true, .awake = true, .group = "settings"},
     {.id = "voice", .name = "Голос", .icon = ICON_MUSIC, .open = settings_voice, .close = pip_ai_settings_close, .button = pip_ai_settings_button, .vertical = true, .awake = true, .group = "settings"},
@@ -2350,6 +2352,6 @@ const app_t apps[] = {
      .group = "games"},
 };
 const int app_total = sizeof apps / sizeof apps[0];
-const int app_count = app_total - 13; /* seven settings children and six games */
+const int app_count = app_total - 14; /* eight settings children and six games */
 
 void apps_init(void) { lv_timer_create(timer_watch, 250, NULL); }

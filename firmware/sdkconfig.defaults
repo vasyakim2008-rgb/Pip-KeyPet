@@ -21,6 +21,9 @@ CONFIG_LV_USE_QRCODE=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_LV_USE_ARCLABEL=y
+CONFIG_LV_USE_KEYBOARD=y
+CONFIG_LV_USE_TEXTAREA=y
+CONFIG_LV_USE_BUTTONMATRIX=y
 
 # Pip's face render is a large hot loop on both cores: bigger caches keep code and the frame from thrashing
 # the flash/PSRAM bus the two cores share

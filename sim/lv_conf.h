@@ -11,5 +11,8 @@
 #define LV_FONT_MONTSERRAT_48 1
 #define LV_USE_QRCODE 1
 #define LV_USE_ARCLABEL 1
+#define LV_USE_KEYBOARD 1
+#define LV_USE_TEXTAREA 1
+#define LV_USE_BUTTONMATRIX 1
 
 #endif

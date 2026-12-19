@@ -183,6 +183,14 @@ static float glyph(int icon, float x, float y)
         for (int i = 0; i < 5; i++) d = fminf(d, segment(x, y, p[i][0] * 1.1f, p[i][1] * 1.1f, p[i + 1][0] * 1.1f, p[i + 1][1] * 1.1f, 4.5f));
         return d;
     }
+    case ICON_WIFI: { /* three radio arcs and the dot */
+        float d = circle(x, y, 0, 25, 5);
+        for (int r = 17; r <= 45; r += 14) {
+            float arc = fmaxf(ring(x, y - 25, (float)r, 3.5f), (fabsf(x) + y - 25) * 0.7071f);
+            d = fminf(d, arc);
+        }
+        return d;
+    }
     case ICON_SETTINGS: { /* gear with eight teeth and a circular opening */
         float d = circle(x, y, 0, 0, 27);
         for (int i = 0; i < 8; i++) {

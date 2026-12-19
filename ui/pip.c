@@ -1344,14 +1344,15 @@ void pip_ai_settings_page(lv_obj_t *scr, int page)
         ai_row("Очистить память", ai_action_click, 3);
 #endif
     } else {
-        ai_note("Pip AI v0.4.2");
+        ai_note("Pip AI v0.5.0");
         ai_note("Pip-KeyPet / NovikovVisuals");
 #ifdef __EMSCRIPTEN__
         ai_note("WASM / Web Speech");
-        ai_note("Wi-Fi: сеть браузера");
+        ai_note("Wi-Fi: тестовые сети");
 #else
         ai_note("ESP32-S3 / LVGL");
-        ai_note("Wi-Fi и AI API: в разработке");
+        ai_note("Wi-Fi: 2,4 ГГц");
+        ai_note("AI API: в разработке");
 #endif
     }
     th_text_at(scr, th->small, th->dim, "Нижняя кнопка: назад", -1, 388);
