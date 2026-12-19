@@ -11,7 +11,34 @@ permissions:
   id-token: write
 
 jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Build Waveshare ESP32-S3 firmware
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.5.2
+          target: esp32s3
+          path: firmware
+        env:
+          KEYPET_PUBLIC: '1'
+
+      - name: Package exact flash segments
+        run: python3 tools/package_web_firmware.py firmware/build web-firmware
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pip-web-firmware
+          path: web-firmware/
+          if-no-files-found: error
+
   build:
+    needs: firmware
+    if: ${{ always() && !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,6 +56,19 @@ jobs:
         run: |
           emcmake cmake -S sim -B build-web -G Ninja
           cmake --build build-web
+
+      - name: Remove stale firmware
+        run: rm -rf sim/web/firmware
+
+      - uses: actions/download-artifact@v4
+        if: needs.firmware.result == 'success'
+        with:
+          name: pip-web-firmware
+          path: sim/web/firmware
+
+      - name: Firmware unavailable
+        if: needs.firmware.result != 'success'
+        run: echo "::warning::Firmware build failed; simulator is published but flashing is disabled."
 
       - uses: actions/configure-pages@v5
 
