@@ -1583,6 +1583,40 @@ static void games_open(lv_obj_t *scr)
     }
 }
 
+/* Unified settings: the native list shell handles groups; the other menu
+   styles use this scrollable picker with the same child applications. */
+static void settings_open(lv_obj_t *scr)
+{
+    th_text_at(scr, th->body, th->text, "Настройки", -1, 48);
+    lv_obj_t *list = lv_obj_create(scr);
+    lv_obj_remove_style_all(list);
+    lv_obj_set_size(list, 316, 282);
+    lv_obj_align(list, LV_ALIGN_TOP_MID, 0, 92);
+    lv_obj_set_style_pad_all(list, 6, 0);
+    lv_obj_set_style_pad_row(list, 8, 0);
+    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(list, LV_DIR_VER);
+    for (int i = app_count; i < app_total; i++) {
+        if (!apps[i].group || strcmp(apps[i].group, "settings")) continue;
+        lv_obj_t *b = lv_button_create(list);
+        lv_obj_set_size(b, 292, 48);
+        lv_obj_set_style_bg_color(b, lv_color_hex(th->panel), 0);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(b, 9, 0);
+        lv_obj_set_style_shadow_width(b, 0, 0);
+        lv_obj_center(th_text(b, th->small, th->text, apps[i].name));
+        lv_obj_add_event_cb(b, games_pick, LV_EVENT_CLICKED, (void *)apps[i].id);
+    }
+    th_text_at(scr, th->small, th->dim, "Нижняя кнопка: назад", -1, 388);
+}
+static void settings_ai(lv_obj_t *scr) { pip_ai_settings_page(scr, 0); }
+static void settings_stt(lv_obj_t *scr) { pip_ai_settings_page(scr, 1); }
+static void settings_voice(lv_obj_t *scr) { pip_ai_settings_page(scr, 2); }
+static void settings_person(lv_obj_t *scr) { pip_ai_settings_page(scr, 3); }
+static void settings_about(lv_obj_t *scr) { pip_ai_settings_page(scr, 4); }
+
 /* a shake for the toys: the jolt over gravity, with a rest so one shake is one throw */
 static bool jolt(float ax, float ay, float az, float dt, float *rest)
 {
@@ -2284,17 +2318,24 @@ const app_t apps[] = {
      .button = sw_button, .awake = true},
     {.id = "torch", .name = "Фонарик", .icon = ICON_TORCH, .color = 0xFFD600, .open = torch_open, .awake = true},
     {.id = "games", .name = "Игры", .icon = ICON_GAME, .color = 0xDB34F2, .open = games_open},
-    {.id = "style", .name = "Стиль", .icon = ICON_THEME, .color = 0x3CD3FE, .open = style_open, .button = style_button},
+    {.id = "settings", .name = "Настройки", .icon = ICON_SETTINGS, .color = 0x6E777D, .open = settings_open, .vertical = true, .awake = true},
     {.id = "notify", .name = "Уведомления", .icon = ICON_BELL, .color = 0xFF375F, .open = phone_notify_open, .close = phone_notify_close,
      .button = phone_notify_button, .vertical = true},
     {.id = "music", .name = "Музыка", .icon = ICON_MUSIC, .color = 0xFF375F, .open = phone_music_open, .close = phone_music_close,
      .button = phone_music_button, .vertical = true},
     {.id = "camera", .name = "Камера", .icon = ICON_CAMERA, .color = 0x30D158, .open = phone_camera_open, .close = phone_camera_close,
      .button = phone_camera_button, .awake = true},
-    {.id = "bt", .name = "Bluetooth", .icon = ICON_BT, .color = 0x0A84FF, .open = phone_bt_open, .close = phone_bt_close},
     {.id = "remote", .name = "Пульт", .icon = ICON_REMOTE, .color = 0x5E5CE6, .open = phone_remote_open, .close = phone_remote_close,
      .button = phone_remote_button,
      .button_up = phone_remote_button_up, .imu = phone_remote_imu, .gyro = phone_remote_gyro, .awake = true},
+    /* Settings children, contiguous for the original list navigation. */
+    {.id = "style", .name = "Стиль", .icon = ICON_THEME, .color = 0x3CD3FE, .open = style_open, .button = style_button, .group = "settings"},
+    {.id = "bt", .name = "Bluetooth", .icon = ICON_BT, .color = 0x0A84FF, .open = phone_bt_open, .close = phone_bt_close, .group = "settings"},
+    {.id = "ai", .name = "Нейросеть", .icon = ICON_PIP, .open = settings_ai, .close = pip_ai_settings_close, .button = pip_ai_settings_button, .vertical = true, .awake = true, .group = "settings"},
+    {.id = "stt", .name = "Распознавание", .icon = ICON_NOISE, .open = settings_stt, .close = pip_ai_settings_close, .button = pip_ai_settings_button, .vertical = true, .awake = true, .group = "settings"},
+    {.id = "voice", .name = "Голос", .icon = ICON_MUSIC, .open = settings_voice, .close = pip_ai_settings_close, .button = pip_ai_settings_button, .vertical = true, .awake = true, .group = "settings"},
+    {.id = "personality", .name = "Личность", .icon = ICON_PIP, .open = settings_person, .close = pip_ai_settings_close, .button = pip_ai_settings_button, .vertical = true, .awake = true, .group = "settings"},
+    {.id = "about", .name = "О Пипе", .icon = ICON_SETTINGS, .open = settings_about, .close = pip_ai_settings_close, .button = pip_ai_settings_button, .vertical = true, .awake = true, .group = "settings"},
     /* the games, listed by "games" and not in the menu */
     {.id = "ball", .name = "Шарик", .icon = ICON_GAME, .color = 0xDB34F2, .open = game_open, .close = game_close, .imu = game_imu,
      .button = game_button, .group = "games"},
@@ -2309,6 +2350,6 @@ const app_t apps[] = {
      .group = "games"},
 };
 const int app_total = sizeof apps / sizeof apps[0];
-const int app_count = app_total - 6; /* the games above are not in the menu */
+const int app_count = app_total - 13; /* seven settings children and six games */
 
 void apps_init(void) { lv_timer_create(timer_watch, 250, NULL); }
