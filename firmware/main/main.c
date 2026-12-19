@@ -31,6 +31,7 @@
 #include "voice.h"
 #include "wifi_service.h"
 #include "recorder.h"
+#include "stt.h"
 
 static const char *TAG = "keypet";
 
@@ -843,6 +844,7 @@ void app_main(void)
     ui_unlock();
     pip_wifi_init(); /* background Wi-Fi, after NVS and before LVGL input */
     pip_rec_init(); /* capture/playback mutex before UI and audio tasks run */
+    pip_stt_init();
     xTaskCreatePinnedToCore(lvgl_task, "lvgl", 8192, NULL, 6, NULL, 0); /* core 0; the face worker has core 1 */
 
     voice_init(AUDIO_RATE);

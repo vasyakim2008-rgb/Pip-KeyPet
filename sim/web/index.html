@@ -192,7 +192,7 @@ M._sim_init((Math.random() * 2 ** 31) >>> 0);
 /* Pip AI v0.2: browser speech bridge, no API key. */
 const aiPanel = document.createElement('section');
 aiPanel.style.cssText = 'padding:16px;margin:12px;border:1px solid #444;border-radius:12px;color:inherit';
-aiPanel.innerHTML = '<strong>Pip AI v0.6.0 / диагностика</strong><p id="ai-status" role="status">Готов</p><p id="ai-text"></p><p id="ai-diag"></p><meter id="ai-level" min="0" max="100" value="0" style="width:100%"></meter><button id="ai-start">Начать разговор</button> <button id="ai-stop">Отмена</button>';
+aiPanel.innerHTML = '<strong>Pip AI v0.7.0 / диагностика</strong><p id="ai-status" role="status">Готов</p><p id="ai-text"></p><p id="ai-diag"></p><meter id="ai-level" min="0" max="100" value="0" style="width:100%"></meter><button id="ai-start">Начать разговор</button> <button id="ai-stop">Отмена</button>';
 document.body.append(aiPanel);
 const aiStatus = aiPanel.querySelector('#ai-status'), aiText = aiPanel.querySelector('#ai-text');
 let recognition = null, generation = 0, timeout = null, apiRequest = null;
@@ -284,6 +284,23 @@ apiBox.innerHTML=`<details hidden><summary>Внутренние параметр
 <button id="ai-clear">Очистить память</button> <button id="ai-save">Сохранить настройки</button><p id="ai-saved" role="status"></p></details>
 <textarea id="ai-question" rows="2" placeholder="Напиши Пипу сообщение"></textarea><button id="ai-send">Отправить</button><p id="ai-reply" style="white-space:pre-wrap;overflow-wrap:anywhere" role="status"></p>`;
 aiPanel.append(apiBox);
+const sttBox = document.createElement('details');
+sttBox.style.cssText = 'margin-top:16px';
+sttBox.innerHTML = '<summary>Deepgram — распознавание записи</summary><p>Ключ только до перезагрузки. Введи тестовый ключ и открой «Настройки → Микрофон» на Пипе.</p><input type="password" autocomplete="off" placeholder="API-ключ Deepgram" maxlength="128" style="width:100%"><button>Сохранить / удалить пустым</button><p role="status"></p>';
+aiPanel.append(sttBox);
+sttBox.querySelector('button').onclick = () => {
+  const input = sttBox.querySelector('input'), status = sttBox.querySelector('[role=status]');
+  const val = input.value;
+  if (val.length > 128 || /[^\x21-\x7e]/.test(val)) { status.textContent = 'Ключ без пробелов, до 128 символов'; return; }
+  const ptr = M._sim_stt_key_buf();
+  const buf = M.HEAPU8.subarray(ptr, ptr + 129);
+  buf.fill(0);
+  new TextEncoder().encodeInto(val, buf);
+  const ok = M._sim_stt_key_save();
+  buf.fill(0);
+  if (ok) { input.value = ''; status.textContent = val ? 'Ключ задан на этот сеанс' : 'Ключ удалён'; }
+  else status.textContent = 'Подожди завершения распознавания';
+};
 const field = id => apiBox.querySelector('#ai-'+id);
 const presets={deepseek:['https://api.deepseek.com/chat/completions','deepseek-chat'],openai:['https://api.openai.com/v1/chat/completions','gpt-4o-mini'],gemini:['https://generativelanguage.googleapis.com/v1beta/openai/chat/completions','']};
 let historyAI=[];
@@ -425,9 +442,9 @@ window.addEventListener('pip-record-control', e => {
   if (e.detail) startRecording();
   else stopRecording(false);
 });
-window.addEventListener('pagehide', () => { stopRecording(true); M._sim_rec_cancel(); });
+window.addEventListener('pagehide', () => { stopRecording(true); M._sim_rec_cancel(); M._sim_stt_cancel(); });
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { stopRecording(true); M._sim_rec_cancel(); }
+  if (document.hidden) { stopRecording(true); M._sim_rec_cancel(); M._sim_stt_cancel(); }
 });
 
 
@@ -847,3 +864,4 @@ window.sim = { M, tgt, cur, dev, advance };
 </script>
 </body>
 </html>
+

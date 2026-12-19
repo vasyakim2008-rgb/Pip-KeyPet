@@ -1310,12 +1310,12 @@ void pip_ai_settings_page(lv_obj_t *scr, int page)
     } else if (page == 1) {
         ai_option_row(AI_LANG);
         ai_option_row(AI_WAIT);
-        ai_row("Запись и прослушивание", ai_open_recorder, 0);
+        ai_row("Запись и распознавание", ai_open_recorder, 0);
 #ifdef __EMSCRIPTEN__
-        ai_note("Web Speech API");
+        ai_note("Web Speech / Deepgram");
         ai_row("Проверить микрофон", ai_action_click, 0);
 #else
-        ai_note("Запись доступна. STT в разработке.");
+        ai_note("Deepgram Nova-3 · русский");
 #endif
     } else if (page == 2) {
         ai_option_row(AI_SPEAK);
@@ -1343,7 +1343,7 @@ void pip_ai_settings_page(lv_obj_t *scr, int page)
         ai_row("Очистить память", ai_action_click, 3);
 #endif
     } else {
-        ai_note("Pip AI v0.6.0");
+        ai_note("Pip AI v0.7.0");
         ai_note("Pip-KeyPet / NovikovVisuals");
 #ifdef __EMSCRIPTEN__
         ai_note("WASM / Web Speech");
@@ -1462,3 +1462,4 @@ void pip_pet_rebase(int64_t now)
 {
     s.pet.last = now;
 }
+

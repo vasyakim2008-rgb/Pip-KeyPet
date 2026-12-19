@@ -6,6 +6,7 @@
 #include "theme.h"
 #include "voice.h"
 #include "recorder.h"
+#include "stt.h"
 #include <emscripten.h>
 #include <stdio.h>
 #include <string.h>
@@ -37,6 +38,7 @@ EMSCRIPTEN_KEEPALIVE void sim_init(unsigned seed)
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, read_cb);
     pip_rec_init();
+    pip_stt_init();
     shell_create();
     fake_phone_init();
     shell_battery(82, false); /* a pretend battery */
@@ -93,6 +95,16 @@ EMSCRIPTEN_KEEPALIVE void sim_rec_feed(int n)
 }
 EMSCRIPTEN_KEEPALIVE void sim_rec_fail(void) { pip_rec_input_failed(); }
 EMSCRIPTEN_KEEPALIVE void sim_rec_cancel(void) { pip_rec_cancel(); }
+static char stt_key_input[PIP_STT_KEY_MAX + 1];
+EMSCRIPTEN_KEEPALIVE char *sim_stt_key_buf(void) { return stt_key_input; }
+EMSCRIPTEN_KEEPALIVE int sim_stt_key_save(void)
+{
+    stt_key_input[PIP_STT_KEY_MAX] = 0;
+    bool ok = pip_stt_set_key(stt_key_input);
+    memset(stt_key_input, 0, sizeof stt_key_input);
+    return ok;
+}
+EMSCRIPTEN_KEEPALIVE void sim_stt_cancel(void) { pip_stt_cancel(); }
 EMSCRIPTEN_KEEPALIVE int sim_rec_active(void) { return pip_rec_wanted(); }
 EMSCRIPTEN_KEEPALIVE void sim_say(int sound) { voice_say(sound); }
 EMSCRIPTEN_KEEPALIVE int sim_voice_count(void) { return VOICE_COUNT; }
@@ -131,3 +143,4 @@ EMSCRIPTEN_KEEPALIVE const char *sim_status(void)
              in.auto_mood ? "true" : "false", in.hour, shell_where());
     return buf;
 }
+

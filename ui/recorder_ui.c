@@ -1,5 +1,6 @@
 #include "recorder_ui.h"
 #include "recorder.h"
+#include "stt.h"
 #include "pip.h"
 #include "shell.h"
 #include "theme.h"
@@ -14,7 +15,9 @@ EM_JS(void, browser_capture, (int enabled), {
 
 static struct {
     lv_obj_t *status, *detail, *duration, *meter, *record, *play;
+    lv_obj_t *screen, *recognize, *key, *overlay, *input, *hint;
     lv_timer_t *timer;
+    bool result_shown;
     uint32_t last_input;
     unsigned received;
     bool source_on;
@@ -31,12 +34,17 @@ static void source(bool on)
 static void record(lv_event_t *e)
 {
     (void)e;
+    pip_stt_snapshot_t st;
+    pip_stt_snapshot(&st);
+    if (st.busy) return;
     pip_rec_snapshot_t in;
     pip_rec_snapshot(&in);
     if (in.state == PIP_REC_WAITING || in.state == PIP_REC_RECORDING) {
         pip_rec_stop();
         source(false);
     } else if (in.state != PIP_REC_PLAYING && pip_rec_start()) {
+        pip_stt_cancel();
+        v.result_shown = false;
         v.received = 0;
         v.last_input = lv_tick_get();
         source(true);
@@ -46,6 +54,9 @@ static void record(lv_event_t *e)
 static void play(lv_event_t *e)
 {
     (void)e;
+    pip_stt_snapshot_t st;
+    pip_stt_snapshot(&st);
+    if (st.busy) return;
     pip_rec_snapshot_t in;
     pip_rec_snapshot(&in);
     if (in.state == PIP_REC_PLAYING) pip_rec_stop_playback();
@@ -56,6 +67,118 @@ static void back(lv_event_t *e) { (void)e; shell_button(PIP_BTN_BOOT); }
 static void label(lv_obj_t *o, const char *txt)
 {
     if (strcmp(lv_label_get_text(o), txt)) lv_label_set_text(o, txt);
+}
+static void close_overlay(lv_event_t *e)
+{
+    (void)e;
+    if (v.input) lv_textarea_set_text(v.input, "");
+    if (v.overlay) lv_obj_delete(v.overlay);
+    v.overlay = v.input = v.hint = NULL;
+}
+static lv_obj_t *new_overlay(void)
+{
+    v.overlay = lv_obj_create(v.screen);
+    lv_obj_remove_style_all(v.overlay);
+    lv_obj_set_size(v.overlay, 466, 466);
+    lv_obj_set_style_bg_color(v.overlay, lv_color_hex(th->bg), 0);
+    lv_obj_set_style_bg_opa(v.overlay, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(v.overlay, LV_OBJ_FLAG_SCROLLABLE);
+    return v.overlay;
+}
+static void save_key(lv_event_t *e)
+{
+    (void)e;
+    if (!v.input) return;
+    if (!pip_stt_set_key(lv_textarea_get_text(v.input))) {
+        lv_label_set_text(v.hint, "Без пробелов, до 128 знаков");
+        return;
+    }
+    v.result_shown = false;
+    close_overlay(NULL);
+    tick(NULL);
+}
+static void keyboard_event(lv_event_t *e)
+{
+    if (lv_event_get_code(e) == LV_EVENT_READY) save_key(e);
+    else close_overlay(e);
+}
+static void open_key(lv_event_t *e)
+{
+    (void)e;
+    if (v.overlay) return;
+    pip_stt_snapshot_t st;
+    pip_stt_snapshot(&st);
+    if (st.busy) return;
+    lv_obj_t *o = new_overlay();
+    th_text_at(o, th->body, th->text, "Deepgram API", -1, 44);
+    v.input = lv_textarea_create(o);
+    lv_obj_set_size(v.input, 310, 52);
+    lv_obj_align(v.input, LV_ALIGN_TOP_MID, 0, 94);
+    lv_obj_set_style_text_font(v.input, th->small, 0);
+    lv_textarea_set_one_line(v.input, true);
+    lv_textarea_set_max_length(v.input, PIP_STT_KEY_MAX);
+    lv_textarea_set_password_mode(v.input, true);
+    lv_textarea_set_password_show_time(v.input, 0);
+    lv_textarea_set_placeholder_text(v.input, st.key_set ? "Новый ключ (пусто — удалить)" : "Введи API-ключ");
+    v.hint = th_text_at(o, th->small, th->dim, "Только до перезагрузки", -1, 151);
+    lv_obj_t *kb = lv_keyboard_create(o);
+    lv_obj_set_size(kb, 354, 164);
+    lv_obj_align(kb, LV_ALIGN_TOP_MID, 0, 181);
+    lv_keyboard_set_textarea(kb, v.input);
+    lv_obj_add_event_cb(kb, keyboard_event, LV_EVENT_READY, NULL);
+    lv_obj_add_event_cb(kb, keyboard_event, LV_EVENT_CANCEL, NULL);
+    th_button_at(o, 92, 361, 136, "Сохранить", true, save_key);
+    th_button_at(o, 238, 361, 136, "Отмена", false, close_overlay);
+}
+static void show_result(const char *text)
+{
+    if (v.overlay) return;
+    v.result_shown = true;
+    lv_obj_t *o = new_overlay();
+    th_text_at(o, th->body, th->text, "Распознанный текст", -1, 48);
+    lv_obj_t *area = lv_obj_create(o);
+    lv_obj_set_size(area, 326, 239);
+    lv_obj_align(area, LV_ALIGN_TOP_MID, 0, 101);
+    lv_obj_set_style_bg_color(area, lv_color_hex(th->panel), 0);
+    lv_obj_set_style_border_width(area, 0, 0);
+    lv_obj_set_style_pad_all(area, 12, 0);
+    lv_obj_set_scroll_dir(area, LV_DIR_VER);
+    lv_obj_t *l = th_text(area, th->body, th->text, "");
+    lv_obj_set_width(l, lv_pct(100));
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
+    lv_label_set_text(l, text);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_LEFT, 0);
+    th_button_at(o, 168, 361, 130, "Назад", false, close_overlay);
+}
+static void recognize(lv_event_t *e)
+{
+    (void)e;
+    pip_stt_snapshot_t st;
+    pip_stt_snapshot(&st);
+    if (st.busy) return;
+    if (st.state == PIP_STT_DONE) { show_result(st.transcript); return; }
+    if (!st.key_set) { open_key(NULL); return; }
+    v.result_shown = false;
+    pip_stt_start();
+    tick(NULL);
+}
+static const char *stt_error(pip_stt_error_t e)
+{
+    switch (e) {
+    case PIP_STT_ERR_KEY: return "Нужен ключ Deepgram";
+    case PIP_STT_ERR_AUDIO: return "Сначала запиши фразу";
+    case PIP_STT_ERR_WIFI: return "Подключи Wi-Fi";
+    case PIP_STT_ERR_CLOCK: return "Не удалось сверить время";
+    case PIP_STT_ERR_AUTH: return "Ключ отклонён";
+    case PIP_STT_ERR_LIMIT: return "Лимит или баланс API";
+    case PIP_STT_ERR_NETWORK: return "Нет связи с Deepgram";
+    case PIP_STT_ERR_SERVICE: return "Ошибка сервера Deepgram";
+    case PIP_STT_ERR_REPLY: return "Неверный ответ сервера";
+    case PIP_STT_ERR_EMPTY: return "Речь не распознана";
+    case PIP_STT_ERR_MEMORY: return "Недостаточно памяти";
+    case PIP_STT_ERR_UNAVAILABLE: return "API только ESP и Web";
+    default: return "Повтори попытку";
+    }
 }
 static void tick(lv_timer_t *t)
 {
@@ -92,6 +215,17 @@ static void tick(lv_timer_t *t)
             in.error == PIP_REC_ERR_NO_INPUT ? "Нет доступа или сигнала" :
             in.error == PIP_REC_ERR_MEMORY ? "Недостаточно памяти" : "Неверный формат аудио";
     }
+    pip_stt_snapshot_t st;
+    pip_stt_snapshot(&st);
+    if (!active && in.state == PIP_REC_READY) {
+        detail = "Распознать → Deepgram";
+        if (st.state == PIP_STT_RUNNING) { status = "Распознаю…"; detail = "Отправка в Deepgram"; }
+        else if (st.state == PIP_STT_ERROR) { status = "Ошибка API"; detail = stt_error(st.error); }
+        else if (st.state == PIP_STT_DONE) {
+            status = "Текст получен"; detail = "Открой текст";
+            if (!v.result_shown && !v.overlay) show_result(st.transcript);
+        }
+    }
     label(v.status, status);
     label(v.detail, detail);
     char time[48];
@@ -102,27 +236,35 @@ static void tick(lv_timer_t *t)
     lv_bar_set_value(v.meter, active ? (int)level : 0, LV_ANIM_OFF);
     label(lv_obj_get_child(v.record, 0), active ? "Стоп" : "Запись");
     label(lv_obj_get_child(v.play, 0), in.state == PIP_REC_PLAYING ? "Стоп" : "Слушать");
-    lv_obj_set_state(v.record, LV_STATE_DISABLED, in.state == PIP_REC_PLAYING);
-    lv_obj_set_state(v.play, LV_STATE_DISABLED, in.state != PIP_REC_READY && in.state != PIP_REC_PLAYING);
+    lv_obj_set_state(v.record, LV_STATE_DISABLED, in.state == PIP_REC_PLAYING || st.busy);
+    lv_obj_set_state(v.play, LV_STATE_DISABLED, st.busy || (in.state != PIP_REC_READY && in.state != PIP_REC_PLAYING));
+    lv_obj_set_state(v.recognize, LV_STATE_DISABLED, st.busy || in.state != PIP_REC_READY);
+    lv_obj_set_state(v.key, LV_STATE_DISABLED, st.busy || active);
+    label(lv_obj_get_child(v.recognize, 0), st.state == PIP_STT_DONE ? "Текст" : "Распознать");
+    label(lv_obj_get_child(v.key, 0), st.key_set ? "Ключ задан" : "API-ключ");
 }
 void recorder_ui_open(lv_obj_t *screen)
 {
     memset(&v, 0, sizeof v);
     pip_rec_cancel();
-    th_text_at(screen, th->body, th->text, "Микрофон", -1, 45);
-    v.status = th_text_at(screen, th->body, th->text, "", -1, 96);
-    v.detail = th_text_at(screen, th->small, th->dim, "", -1, 138);
+    pip_stt_cancel();
+    v.screen = screen;
+    th_text_at(screen, th->body, th->text, "Микрофон", -1, 40);
+    v.status = th_text_at(screen, th->body, th->text, "", -1, 82);
+    v.detail = th_text_at(screen, th->small, th->dim, "", -1, 122);
     lv_obj_set_width(v.detail, 326);
     lv_obj_set_style_text_align(v.detail, LV_TEXT_ALIGN_CENTER, 0);
     v.meter = lv_bar_create(screen);
     lv_obj_set_size(v.meter, 302, 18);
-    lv_obj_align(v.meter, LV_ALIGN_TOP_MID, 0, 199);
+    lv_obj_align(v.meter, LV_ALIGN_TOP_MID, 0, 174);
     lv_bar_set_range(v.meter, 0, 100);
     lv_obj_set_style_bg_color(v.meter, lv_color_hex(th->panel), LV_PART_MAIN);
     lv_obj_set_style_bg_color(v.meter, lv_color_hex(th->accent), LV_PART_INDICATOR);
-    v.duration = th_text_at(screen, th->body, th->text, "", -1, 236);
-    v.record = th_button_at(screen, 77, 291, 147, "Запись", true, record);
-    v.play = th_button_at(screen, 242, 291, 147, "Слушать", false, play);
+    v.duration = th_text_at(screen, th->body, th->text, "", -1, 207);
+    v.record = th_button_at(screen, 77, 247, 147, "Запись", true, record);
+    v.play = th_button_at(screen, 242, 247, 147, "Слушать", false, play);
+    v.recognize = th_button_at(screen, 77, 302, 147, "Распознать", true, recognize);
+    v.key = th_button_at(screen, 242, 302, 147, "API-ключ", false, open_key);
     th_button_at(screen, 168, 361, 130, "Назад", false, back);
     tick(NULL);
     v.timer = lv_timer_create(tick, 100, NULL);
@@ -132,10 +274,16 @@ void recorder_ui_close(void)
     if (v.timer) lv_timer_delete(v.timer);
     source(false);
     pip_rec_cancel(); /* no recording survives leaving the screen */
+    pip_stt_cancel();
+    close_overlay(NULL);
     memset(&v, 0, sizeof v);
 }
 bool recorder_ui_button(int id)
 {
+    if (v.overlay) {
+        if (id == PIP_BTN_BOOT) { close_overlay(NULL); return true; }
+        if (id == PIP_BTN_PWR) { if (v.input) save_key(NULL); else close_overlay(NULL); return true; }
+    }
     if (id == PIP_BTN_PWR) { record(NULL); return true; }
     return false;
 }
