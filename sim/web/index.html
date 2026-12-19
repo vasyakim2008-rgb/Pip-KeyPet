@@ -192,7 +192,7 @@ M._sim_init((Math.random() * 2 ** 31) >>> 0);
 /* Pip AI v0.2: browser speech bridge, no API key. */
 const aiPanel = document.createElement('section');
 aiPanel.style.cssText = 'padding:16px;margin:12px;border:1px solid #444;border-radius:12px;color:inherit';
-aiPanel.innerHTML = '<strong>Pip AI v0.7.0 / диагностика</strong><p id="ai-status" role="status">Готов</p><p id="ai-text"></p><p id="ai-diag"></p><meter id="ai-level" min="0" max="100" value="0" style="width:100%"></meter><button id="ai-start">Начать разговор</button> <button id="ai-stop">Отмена</button>';
+aiPanel.innerHTML = '<strong>Pip AI v0.7.1 / диагностика</strong><p id="ai-status" role="status">Готов</p><p id="ai-text"></p><p id="ai-diag"></p><meter id="ai-level" min="0" max="100" value="0" style="width:100%"></meter><button id="ai-start">Начать разговор</button> <button id="ai-stop">Отмена</button>';
 document.body.append(aiPanel);
 const aiStatus = aiPanel.querySelector('#ai-status'), aiText = aiPanel.querySelector('#ai-text');
 let recognition = null, generation = 0, timeout = null, apiRequest = null;

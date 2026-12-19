@@ -16,7 +16,7 @@ typedef struct {
     char transcript[PIP_STT_TEXT_MAX];
 } pip_stt_snapshot_t;
 void pip_stt_init(void);
-bool pip_stt_set_key(const char *key); /* empty clears; memory only */
+bool pip_stt_set_key(const char *key); /* empty clears; ESP flash, simulator RAM */
 void pip_stt_snapshot(pip_stt_snapshot_t *out);
 bool pip_stt_start(void);             /* explicit request: copies completed recorder PCM */
 void pip_stt_cancel(void);            /* discard result; native request may finish in background */

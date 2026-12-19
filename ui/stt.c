@@ -1,4 +1,4 @@
-/* Deepgram Nova-3, Russian, on explicit request only. No credential persistence. */
+/* Deepgram Nova-3: explicit requests; device-only flash key, browser RAM key. */
 #include "stt.h"
 #include "recorder.h"
 #include <stdlib.h>
@@ -7,6 +7,7 @@
 #ifdef ESP_PLATFORM
 #include "wifi_service.h"
 #include "esp_heap_caps.h"
+#include "esp_partition.h"
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
 #include "esp_netif_sntp.h"
@@ -36,9 +37,45 @@ static unsigned generation;
 static unsigned active_id;
 #endif
 
+static void wipe(void *ptr, size_t bytes);
 #ifdef ESP_PLATFORM
 static SemaphoreHandle_t mutex;
-void pip_stt_init(void) { if (!mutex) mutex = xSemaphoreCreateMutex(); }
+static const esp_partition_t *key_partition(void)
+{
+    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
+        (esp_partition_subtype_t)PIP_KEY_SUBTYPE, "pipcfg");
+    /* Do not touch an unexpected layout or encrypted partition. */
+    return p && p->address == PIP_KEY_ADDRESS && p->size == PIP_KEY_SECTOR && !p->encrypted ? p : NULL;
+}
+static bool store_key(const char *key)
+{
+    const esp_partition_t *p = key_partition();
+    uint8_t record[PIP_KEY_RECORD];
+    if (!p || !pip_key_encode(record, key)) return false;
+    bool ok = esp_partition_erase_range(p, 0, PIP_KEY_SECTOR) == ESP_OK;
+    if (ok && key[0]) {
+        ok = esp_partition_write(p, 0, record, sizeof record) == ESP_OK;
+        if (ok) {
+            uint8_t check[PIP_KEY_RECORD];
+            ok = esp_partition_read(p, 0, check, sizeof check) == ESP_OK &&
+                memcmp(record, check, sizeof check) == 0;
+            wipe(check, sizeof check);
+        }
+    }
+    wipe(record, sizeof record);
+    return ok;
+}
+void pip_stt_init(void)
+{
+    if (mutex) return;
+    mutex = xSemaphoreCreateMutex();
+    if (!mutex) return;
+    const esp_partition_t *p = key_partition();
+    uint8_t record[PIP_KEY_RECORD];
+    if (p && esp_partition_read(p, 0, record, sizeof record) == ESP_OK)
+        s.key_set = pip_key_decode(token, record);
+    wipe(record, sizeof record);
+}
 static bool lock(void) { return mutex && xSemaphoreTake(mutex, portMAX_DELAY) == pdTRUE; }
 static void unlock(void) { xSemaphoreGive(mutex); }
 static void *large_alloc(size_t bytes) { return heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
@@ -72,6 +109,10 @@ bool pip_stt_set_key(const char *key)
 {
     if (!key || (key[0] && !pip_stt_key_valid(key)) || !lock()) return false;
     if (s.busy) { unlock(); return false; }
+#ifdef ESP_PLATFORM
+    /* On the physical device, a deliberate save/delete persists. */
+    if (!store_key(key)) { unlock(); return false; }
+#endif
     wipe(token, sizeof token);
     if (key[0]) strcpy(token, key);
     s.key_set = token[0] != 0;

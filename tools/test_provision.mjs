@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+// Load JS as ESM independent of the repository's package type.
+const encoded = (await readFile(new URL('../sim/web/provision.js', import.meta.url))).toString('base64');
+const {PROVISION, validKey, buildProvision, hasProvisionPartition} = await import('data:text/javascript;base64,' + encoded);
+assert.equal(PROVISION.address,0x12000);
+assert.equal(PROVISION.size,4096);
+assert(validKey(''));
+assert(validKey('x'.repeat(128)));
+assert(!validKey('x'.repeat(129)));
+assert(!validKey('test key'));
+assert(!validKey('test\nkey'));
+assert.throws(()=>buildProvision('bad key'));
+const block=buildProvision('123456789'), v=new DataView(block.buffer);
+assert.equal(block.length,4096);
+assert.equal(new TextDecoder().decode(block.subarray(0,8)),'PIPKEY01');
+assert.equal(v.getUint16(8,true),9);
+assert.equal(v.getUint16(10,true),0);
+assert.equal(v.getUint32(12,true),0xcbf43926);
+assert.equal(new TextDecoder().decode(block.subarray(16,25)),'123456789');
+assert(block.subarray(25).every(b=>b===255));
+assert(buildProvision('').every(b=>b===255));
+const table=new Uint8Array(128).fill(255);
+function entry(i,type,subtype,addr,size,label,flags=0) {
+  const d=new DataView(table.buffer);
+  table.fill(0,i,i+32);
+  d.setUint16(i,0x50aa,true); table[i+2]=type; table[i+3]=subtype;
+  d.setUint32(i+4,addr,true); d.setUint32(i+8,size,true);
+  table.set(new TextEncoder().encode(label),i+12); d.setUint32(i+28,flags,true);
+}
+entry(0,1,1,0x11000,0x1000,'phy_init');
+entry(32,1,0x40,0x12000,0x1000,'pipcfg');
+entry(64,0,0x10,0x20000,0x400000,'ota_0');
+assert(hasProvisionPartition(table));
+entry(32,1,0x40,0x12000,0x2000,'pipcfg');
+assert(!hasProvisionPartition(table));
+entry(32,1,0x40,0x12000,0x1000,'pipcfg',1);
+assert(!hasProvisionPartition(table));
+entry(32,1,0x40,0x12000,0x1000,'pipcfg');
+entry(64,1,1,0x12800,0x1000,'overlap');
+assert(!hasProvisionPartition(table));
+console.log('Web provisioning format and partition checks passed');

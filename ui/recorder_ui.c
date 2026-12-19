@@ -89,8 +89,13 @@ static void save_key(lv_event_t *e)
 {
     (void)e;
     if (!v.input) return;
-    if (!pip_stt_set_key(lv_textarea_get_text(v.input))) {
+    const char *key = lv_textarea_get_text(v.input);
+    if (key[0] && !pip_stt_key_valid(key)) {
         lv_label_set_text(v.hint, "Без пробелов, до 128 знаков");
+        return;
+    }
+    if (!pip_stt_set_key(key)) {
+        lv_label_set_text(v.hint, "Не удалось сохранить");
         return;
     }
     v.result_shown = false;
@@ -120,7 +125,11 @@ static void open_key(lv_event_t *e)
     lv_textarea_set_password_mode(v.input, true);
     lv_textarea_set_password_show_time(v.input, 0);
     lv_textarea_set_placeholder_text(v.input, st.key_set ? "Новый ключ (пусто — удалить)" : "Введи API-ключ");
+#ifdef ESP_PLATFORM
+    v.hint = th_text_at(o, th->small, th->dim, "Ключ сохраняется на Пипе", -1, 151);
+#else
     v.hint = th_text_at(o, th->small, th->dim, "Только до перезагрузки", -1, 151);
+#endif
     lv_obj_t *kb = lv_keyboard_create(o);
     lv_obj_set_size(kb, 354, 164);
     lv_obj_align(kb, LV_ALIGN_TOP_MID, 0, 181);
