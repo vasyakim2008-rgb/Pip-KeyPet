@@ -1,8 +1,22 @@
 #include "pip.h"
+#include "shell.h"
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 EM_JS(void, ai_browser_toggle, (int active), { window.dispatchEvent(new CustomEvent("pip-ai-toggle", {detail: active})); });
 EM_JS(void, ai_pref, (int key, int value), { window.dispatchEvent(new CustomEvent("pip-ai-pref", {detail:{key:key,value:value}})); });
+EM_JS(void, ai_text_write, (int key, const char *value), {
+    window.dispatchEvent(new CustomEvent("pip-ai-text", {detail:{key:key,value:UTF8ToString(value)}}));
+});
+EM_JS(void, ai_text_read, (int key, char *out, int cap), {
+    var value = window.pipAIReadText ? window.pipAIReadText(key) : "";
+    var bytes = new TextEncoder().encode(value);
+    var n = Math.min(bytes.length, cap - 1);
+    HEAPU8.set(bytes.subarray(0,n),out);
+    HEAPU8[out+n] = 0;
+});
+EM_JS(void, ai_action, (int action), {
+    window.dispatchEvent(new CustomEvent("pip-ai-action", {detail:action}));
+});
 #endif
 #include "face.h"
 #include "imu.h"
@@ -1073,7 +1087,7 @@ static void ai_click(lv_event_t *e)
     pip_seen();
 #ifdef __EMSCRIPTEN__
     int active = ai_state != 0;
-    ai_show(active ? 0 : 1);
+    /* Browser is the session owner; only its callbacks change the state. */
     ai_browser_toggle(active);
 #else
     ai_show(ai_state ? 0 : 1);
@@ -1104,54 +1118,228 @@ static void ai_tick(lv_timer_t *t)
         lv_obj_set_style_bg_opa(ai_bars[i], ai_state == 2 && (i % 3 != (ms / 180) % 3) ? LV_OPA_30 : LV_OPA_COVER, 0);
     }
 }
-/* Native LVGL settings: browser adapter receives changes; hardware transport is not implemented. */
-static lv_obj_t *ai_setting_labels[6];
-static int ai_values[6] = {0,0,1,1,1,1};
-static const char *const ai_options[6][5] = {
+/* Native LVGL settings. Browser preferences are persisted by the host;
+   device-side network, credentials and persistence are deliberately not implemented here. */
+enum { AI_PROVIDER, AI_LANG, AI_RATE, AI_PITCH, AI_SPEAK, AI_MEMORY, AI_WAIT, AI_VOLUME, AI_N };
+static lv_obj_t *ai_setting_labels[AI_N];
+static int ai_values[AI_N] = {0,0,1,1,1,1,0,3};
+static const char *const ai_options[AI_N][5] = {
     {"Demo", "DeepSeek", "OpenAI", "Gemini", "Custom"},
     {"RU", "EN"}, {"0.8x", "1.0x", "1.2x"},
-    {"Low", "Normal", "High"}, {"Off", "On"}, {"Off", "On"}
+    {"0.8", "1.0", "1.2"}, {"Выкл", "Вкл"}, {"Выкл", "Вкл"},
+    {"15 с", "30 с", "60 с"}, {"25%", "50%", "75%", "100%"}
 };
-static const char *const ai_names[] = {"AI", "Language", "Speed", "Pitch", "Voice", "Memory"};
-static const int ai_counts[] = {5,2,3,3,2,2};
-static void ai_setting_refresh(int i) {
-    if(ai_setting_labels[i]) lv_label_set_text_fmt(ai_setting_labels[i], "%s: %s", ai_names[i], ai_options[i][ai_values[i]]);
+static const char *const ai_names[AI_N] = {
+    "Модель", "Язык", "Скорость", "Высота", "Озвучка", "Память", "Ожидание", "Громкость"
+};
+static const int ai_counts[AI_N] = {5,2,3,3,2,2,3,4};
+static lv_obj_t *ai_settings_scr, *ai_list;
+#if defined(__EMSCRIPTEN__) && LV_USE_KEYBOARD && LV_USE_TEXTAREA
+static lv_obj_t *ai_editor, *ai_input;
+static int ai_edit_key;
+#endif
+static void ai_setting_refresh(int i)
+{
+    if (ai_setting_labels[i])
+        lv_label_set_text_fmt(ai_setting_labels[i], "%s: %s", ai_names[i], ai_options[i][ai_values[i]]);
 }
 #ifdef __EMSCRIPTEN__
-EMSCRIPTEN_KEEPALIVE void pip_ai_pref_sync(int i, int v) {
-    if(i>=0 && i<6 && v>=0 && v<ai_counts[i]) { ai_values[i]=v; ai_setting_refresh(i); }
-}
-#endif
-static void ai_setting_click(lv_event_t *e) {
-    int i=(int)(intptr_t)lv_event_get_user_data(e);
-    ai_values[i]=(ai_values[i]+1)%ai_counts[i]; ai_setting_refresh(i);
-#ifdef __EMSCRIPTEN__
-    ai_pref(i,ai_values[i]);
-#endif
-}
-void pip_ai_settings_close(void) {
-    for(int i=0;i<6;i++) ai_setting_labels[i]=NULL;
-}
-void pip_ai_settings_open(lv_obj_t *scr) {
-    lv_obj_t *head=lv_label_create(scr);
-    lv_label_set_text(head,"PIP AI");
-    lv_obj_set_style_text_color(head,lv_color_hex(0x79E5BA),0);
-    lv_obj_align(head,LV_ALIGN_TOP_MID,0,45);
-    lv_obj_t *list=lv_obj_create(scr);
-    lv_obj_set_size(list,318,300); lv_obj_align(list,LV_ALIGN_CENTER,0,10);
-    lv_obj_set_style_bg_opa(list,LV_OPA_TRANSP,0); lv_obj_set_style_border_width(list,0,0);
-    lv_obj_set_style_pad_all(list,4,0); lv_obj_set_style_pad_row(list,6,0);
-    lv_obj_set_flex_flow(list,LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_scroll_dir(list,LV_DIR_VER);
-    for(int i=0;i<6;i++) {
-        lv_obj_t *b=lv_button_create(list); lv_obj_set_size(b,294,46);
-        lv_obj_set_style_bg_color(b,lv_color_hex(0x202426),0);
-        lv_obj_set_style_radius(b,12,0);
-        ai_setting_labels[i]=lv_label_create(b); lv_obj_center(ai_setting_labels[i]);
-        lv_obj_set_style_text_color(ai_setting_labels[i],lv_color_white(),0);
-        lv_obj_set_style_text_font(ai_setting_labels[i],&lv_font_montserrat_24,0);
-        ai_setting_refresh(i); lv_obj_add_event_cb(b,ai_setting_click,LV_EVENT_CLICKED,(void *)(intptr_t)i);
+EMSCRIPTEN_KEEPALIVE void pip_ai_pref_sync(int i, int v)
+{
+    if (i >= 0 && i < AI_N && v >= 0 && v < ai_counts[i]) {
+        ai_values[i] = v;
+        ai_setting_refresh(i);
     }
+}
+#endif
+static void ai_setting_click(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (i < 0 || i >= AI_N) return;
+    ai_values[i] = (ai_values[i] + 1) % ai_counts[i];
+    ai_setting_refresh(i);
+#ifdef __EMSCRIPTEN__
+    ai_pref(i, ai_values[i]);
+#endif
+}
+static lv_obj_t *ai_row(const char *text, lv_event_cb_t cb, int arg)
+{
+    lv_obj_t *b = lv_button_create(ai_list);
+    lv_obj_set_size(b, 292, 48);
+    lv_obj_set_style_bg_color(b, lv_color_hex(th->panel), 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_set_style_radius(b, 9, 0);
+    lv_obj_t *l = th_text(b, th->small, th->text, text);
+    lv_obj_center(l);
+    if (cb) lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, (void *)(intptr_t)arg);
+    else lv_obj_remove_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    return l;
+}
+static void ai_option_row(int i)
+{
+    ai_setting_labels[i] = ai_row("", ai_setting_click, i);
+    ai_setting_refresh(i);
+}
+static void ai_note(const char *text)
+{
+    lv_obj_t *l = th_text(ai_list, th->small, th->dim, text);
+    lv_obj_set_width(l, 284);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+}
+#ifdef __EMSCRIPTEN__
+static void ai_action_click(lv_event_t *e)
+{
+    ai_action((int)(intptr_t)lv_event_get_user_data(e));
+}
+#endif
+#if defined(__EMSCRIPTEN__) && LV_USE_KEYBOARD && LV_USE_TEXTAREA
+static const char *const ai_edit_names[] = {"API URL", "Модель API", "API-ключ", "Имя", "Характер"};
+static void ai_editor_close(bool save)
+{
+    if (!ai_editor) return;
+    if (save) ai_text_write(ai_edit_key, lv_textarea_get_text(ai_input));
+    lv_textarea_set_text(ai_input, "");
+    lv_obj_add_flag(ai_editor, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_delete_async(ai_editor);
+    ai_editor = ai_input = NULL;
+    lv_obj_remove_flag(ai_list, LV_OBJ_FLAG_HIDDEN);
+}
+static void ai_editor_save(lv_event_t *e) { (void)e; ai_editor_close(true); }
+static void ai_editor_cancel(lv_event_t *e) { (void)e; ai_editor_close(false); }
+static void ai_editor_key(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_READY) ai_editor_close(true);
+    else if (code == LV_EVENT_CANCEL) ai_editor_close(false);
+}
+static void ai_edit_click(lv_event_t *e)
+{
+    if (ai_editor || !ai_settings_scr) return;
+    int k = (int)(intptr_t)lv_event_get_user_data(e);
+    if (k < 0 || k > 4) return;
+    ai_edit_key = k;
+    lv_obj_add_flag(ai_list, LV_OBJ_FLAG_HIDDEN);
+    ai_editor = lv_obj_create(ai_settings_scr);
+    lv_obj_remove_style_all(ai_editor);
+    lv_obj_set_size(ai_editor, SCR, SCR);
+    lv_obj_set_style_bg_color(ai_editor, lv_color_hex(th->bg), 0);
+    lv_obj_set_style_bg_opa(ai_editor, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(ai_editor, LV_OBJ_FLAG_SCROLLABLE);
+    th_text_at(ai_editor, th->body, th->text, ai_edit_names[k], -1, 52);
+    ai_input = lv_textarea_create(ai_editor);
+    lv_obj_set_size(ai_input, 306, 54);
+    lv_obj_align(ai_input, LV_ALIGN_TOP_MID, 0, 100);
+    lv_obj_set_style_text_font(ai_input, th->small, 0);
+    lv_textarea_set_one_line(ai_input, true);
+    lv_textarea_set_max_length(ai_input, k == 3 ? 40 : 500);
+    lv_textarea_set_password_mode(ai_input, k == 2);
+    if (k == 2) lv_textarea_set_password_show_time(ai_input, 0);
+    else {
+        char value[512] = {0};
+        ai_text_read(k, value, sizeof value);
+        lv_textarea_set_text(ai_input, value);
+    }
+    lv_obj_t *kb = lv_keyboard_create(ai_editor);
+    lv_obj_set_size(kb, 324, 172);
+    lv_obj_align(kb, LV_ALIGN_TOP_MID, 0, 162);
+    lv_keyboard_set_textarea(kb, ai_input);
+    lv_obj_add_event_cb(kb, ai_editor_key, LV_EVENT_READY, NULL);
+    lv_obj_add_event_cb(kb, ai_editor_key, LV_EVENT_CANCEL, NULL);
+    th_button_at(ai_editor, 106, 350, 118, "OK", true, ai_editor_save);
+    th_button_at(ai_editor, 242, 350, 118, "Отмена", false, ai_editor_cancel);
+}
+#endif
+bool pip_ai_settings_button(int id)
+{
+#if defined(__EMSCRIPTEN__) && LV_USE_KEYBOARD && LV_USE_TEXTAREA
+    if (ai_editor) {
+        if (id == PIP_BTN_BOOT) ai_editor_close(false);
+        else if (id == PIP_BTN_PWR) ai_editor_close(true);
+        return true;
+    }
+#else
+    (void)id;
+#endif
+    return false;
+}
+void pip_ai_settings_close(void)
+{
+    for (int i = 0; i < AI_N; i++) ai_setting_labels[i] = NULL;
+#if defined(__EMSCRIPTEN__) && LV_USE_KEYBOARD && LV_USE_TEXTAREA
+    if (ai_input) lv_textarea_set_text(ai_input, "");
+    ai_editor = ai_input = NULL;
+#endif
+    ai_settings_scr = ai_list = NULL;
+}
+void pip_ai_settings_page(lv_obj_t *scr, int page)
+{
+    static const char *const titles[] = {"Нейросеть", "Распознавание", "Голос", "Личность", "О Пипе"};
+    if (page < 0 || page > 4) return;
+    pip_ai_settings_close();
+    ai_settings_scr = scr;
+    th_text_at(scr, th->body, th->text, titles[page], -1, 48);
+    ai_list = lv_obj_create(scr);
+    lv_obj_remove_style_all(ai_list);
+    lv_obj_set_size(ai_list, 314, 282);
+    lv_obj_align(ai_list, LV_ALIGN_TOP_MID, 0, 92);
+    lv_obj_set_style_pad_all(ai_list, 6, 0);
+    lv_obj_set_style_pad_row(ai_list, 8, 0);
+    lv_obj_set_flex_flow(ai_list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(ai_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_add_flag(ai_list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(ai_list, LV_DIR_VER);
+    if (page == 0) {
+        ai_option_row(AI_PROVIDER);
+#if defined(__EMSCRIPTEN__) && LV_USE_KEYBOARD && LV_USE_TEXTAREA
+        ai_row("API URL", ai_edit_click, 0);
+        ai_row("Модель API", ai_edit_click, 1);
+        ai_row("API-ключ", ai_edit_click, 2);
+        ai_note("Ключ только до закрытия страницы.");
+#else
+        ai_note("Сетевой API на ESP32 пока не подключён.");
+#endif
+    } else if (page == 1) {
+        ai_option_row(AI_LANG);
+        ai_option_row(AI_WAIT);
+#ifdef __EMSCRIPTEN__
+        ai_note("Web Speech API");
+        ai_row("Проверить микрофон", ai_action_click, 0);
+#else
+        ai_note("Распознавание на ESP32 в разработке.");
+#endif
+    } else if (page == 2) {
+        ai_option_row(AI_SPEAK);
+        ai_option_row(AI_RATE);
+        ai_option_row(AI_PITCH);
+        ai_option_row(AI_VOLUME);
+#ifdef __EMSCRIPTEN__
+        ai_row("Следующий голос", ai_action_click, 1);
+        ai_row("Проверить голос", ai_action_click, 2);
+#else
+        ai_note("Облачные голоса ещё не подключены.");
+#endif
+    } else if (page == 3) {
+        ai_option_row(AI_MEMORY);
+#if defined(__EMSCRIPTEN__) && LV_USE_KEYBOARD && LV_USE_TEXTAREA
+        ai_row("Имя", ai_edit_click, 3);
+        ai_row("Характер", ai_edit_click, 4);
+#endif
+#ifdef __EMSCRIPTEN__
+        ai_row("Очистить память", ai_action_click, 3);
+#endif
+    } else {
+        ai_note("Pip AI v0.4.2");
+        ai_note("Pip-KeyPet / NovikovVisuals");
+#ifdef __EMSCRIPTEN__
+        ai_note("WASM / Web Speech");
+        ai_note("Wi-Fi: сеть браузера");
+#else
+        ai_note("ESP32-S3 / LVGL");
+        ai_note("Wi-Fi и AI API: в разработке");
+#endif
+    }
+    th_text_at(scr, th->small, th->dim, "Нижняя кнопка: назад", -1, 388);
 }
 static void ai_create(lv_obj_t *parent)
 {
