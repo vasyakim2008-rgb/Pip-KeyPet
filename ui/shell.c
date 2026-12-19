@@ -9,6 +9,7 @@
 #include <string.h>
 
 #define SCR 466
+#define APP_CAPACITY 32 /* main menu and grouped settings/games */
 #define ICON 150           /* icon sprite size */
 #define CAR_SPACING 150.0f /* carousel: px between icon centres */
 #define CAR_Y 196          /* carousel: centre of the middle icon */
@@ -22,11 +23,11 @@
 
 static struct {
     lv_obj_t *pip_scr, *menu_scr, *app_scr, *name;
-    lv_obj_t *icons[24], *rows[24], *marker;
+    lv_obj_t *icons[APP_CAPACITY], *rows[APP_CAPACITY], *marker;
     lv_obj_t *bat, *bat_fill; /* the battery at the top of the menu */
     bool updating;            /* shell_updating(): the screen stays lit until the reset */
-    lv_obj_t *lens, *lens_rows[24], *lens_cursor, *chrome, *head, *scroll; /* the list's plate; the terminal's header and scroll cells */
-    th_cell_t scroll_cells[24];
+    lv_obj_t *lens, *lens_rows[APP_CAPACITY], *lens_cursor, *chrome, *head, *scroll; /* the list's plate; the terminal's header and scroll cells */
+    th_cell_t scroll_cells[APP_CAPACITY];
     int tick_row; /* tick_row: the wheel clicks each time a new row reaches the middle */
     lv_draw_buf_t *sprites[ICON_COUNT];
     int open;  /* app index, -1 = none */
@@ -34,7 +35,7 @@ static struct {
     /* carousel */
     float pos, drag_from, anim_from, anim_to;
     /* honeycomb */
-    float hx[24], hy[24], pan_x, pan_y, vx, vy, min_x, max_x, min_y, max_y;
+    float hx[APP_CAPACITY], hy[APP_CAPACITY], pan_x, pan_y, vx, vy, min_x, max_x, min_y, max_y;
     lv_timer_t *glide;
     uint32_t last_empty_tap;
     /* input */
@@ -306,7 +307,7 @@ static void shrink(const uint8_t *src, int sstride, int w, int h, uint8_t *dst, 
 #define ROW_PX_MIN 20
 #define ROW_PX_MAX 36
 #define ROW_SIZES (ROW_PX_MAX - ROW_PX_MIN + 1)
-static lv_draw_buf_t *row_mask[24][ROW_SIZES];
+static lv_draw_buf_t *row_mask[APP_CAPACITY][ROW_SIZES];
 
 static void rows_build(void)
 {
@@ -391,7 +392,7 @@ static void list_layout(void)
         lv_obj_align_to(sh.lens_cursor, sh.lens_rows[sh.lo + mid], LV_ALIGN_OUT_RIGHT_MID, 6, 0);
         for (int i = 0; i < sh.n; i++) th_cell_set(sh.scroll, &sh.scroll_cells[i], i == mid ? th->text : th->off);
         char t[48];
-        if (sh.group) lv_snprintf(t, sizeof t, "игры // %02d/%02d", mid + 1, sh.n);
+        if (sh.group) lv_snprintf(t, sizeof t, "%s // %02d/%02d", !strcmp(sh.group, "settings") ? "настройки" : "игры", mid + 1, sh.n);
         else lv_snprintf(t, sizeof t, "заряд %s // %02d/%02d", shell_battery_text(), mid + 1, sh.n);
         const char *u = th_label(t);
         if (strcmp(u, lv_label_get_text(sh.head))) lv_label_set_text(sh.head, u); /* also as the battery changes */
@@ -733,6 +734,7 @@ void shell_imu(float ax, float ay, float az, float dt)
 
 void shell_create(void)
 {
+    LV_ASSERT(app_total <= APP_CAPACITY);
     sh.pip_scr = lv_screen_active();
     pip_create(sh.pip_scr);
     pip_on_swipe(from_pip);
