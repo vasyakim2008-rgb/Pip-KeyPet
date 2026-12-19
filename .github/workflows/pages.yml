@@ -24,8 +24,7 @@ jobs:
           esp_idf_version: v5.5.2
           target: esp32s3
           path: firmware
-        env:
-          KEYPET_PUBLIC: '1'
+          extra_docker_args: '-e KEYPET_PUBLIC=1'
 
       - name: Package exact flash segments
         run: python3 tools/package_web_firmware.py firmware/build web-firmware
