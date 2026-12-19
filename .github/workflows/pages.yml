@@ -11,7 +11,33 @@ permissions:
   id-token: write
 
 jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Build ESP32-S3 firmware
+        uses: espressif/esp-idf-ci-action@v1
+        env:
+          KEYPET_PUBLIC: '1'
+        with:
+          esp_idf_version: v5.5.2
+          target: esp32s3
+          path: firmware
+
+      - name: Package exact flash parts
+        run: python3 tools/package_web_firmware.py firmware/build web-firmware
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pip-web-firmware
+          path: web-firmware/
+          if-no-files-found: error
+
   build:
+    needs: firmware
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,6 +55,12 @@ jobs:
         run: |
           emcmake cmake -S sim -B build-web -G Ninja
           cmake --build build-web
+
+      - name: Include firmware from the same commit
+        uses: actions/download-artifact@v4
+        with:
+          name: pip-web-firmware
+          path: sim/web/firmware/
 
       - uses: actions/configure-pages@v5
 
