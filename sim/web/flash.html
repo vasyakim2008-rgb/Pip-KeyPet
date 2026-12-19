@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pip Flash — прошивка Пипа</title>
+<style>
+:root{color-scheme:dark;--bg:#131417;--panel:#1b1c21;--line:#34363f;--text:#e9e9ee;--dim:#a1a3ad;--accent:#6ee7d2;--warn:#ffb49a}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.55 system-ui,sans-serif}
+main{max-width:680px;margin:auto;padding:24px 18px 48px}nav{display:flex;gap:12px;align-items:center;margin-bottom:32px}a{color:var(--accent);text-decoration:none}nav a,nav span{padding:9px 14px;border:1px solid var(--line);border-radius:9px}nav span{color:var(--text);background:var(--panel)}
+h1{font-size:36px;letter-spacing:-.04em;margin:8px 0}h2{font-size:18px;margin:0 0 12px}p{margin:8px 0}.dim{color:var(--dim)}.warn{color:var(--warn)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px;margin-top:18px}
+.hero{display:flex;align-items:center;gap:18px}.pet{width:88px;height:88px;flex:none;border-radius:50%;background:#000;display:grid;place-items:center;border:3px solid #444750}.pet svg{width:66px}
+button{width:100%;padding:14px;border:0;border-radius:10px;font:inherit;font-weight:650;background:var(--accent);color:#101416;cursor:pointer}button:disabled{opacity:.42;cursor:not-allowed}
+label{display:flex;align-items:flex-start;gap:10px;margin:16px 0}input{accent-color:var(--accent);width:18px;height:18px;flex:none;margin-top:3px}
+progress{width:100%;height:12px;accent-color:var(--accent);margin-top:16px}#percent{font-variant-numeric:tabular-nums}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:200px;overflow:auto;background:#111216;padding:12px;border-radius:8px;font-size:12px}
+details{margin-top:14px}summary{cursor:pointer;color:var(--dim)}ol{padding-left:22px}li{margin:8px 0}
+</style>
+</head>
+<body>
+<main>
+<nav><a href="./">Симулятор</a><span aria-current="page">Прошить / обновить</span></nav>
+<div class="hero"><div class="pet"><svg viewBox="0 0 80 80" aria-hidden="true"><ellipse cx="25" cy="38" rx="14" ry="19" fill="#eee"/><ellipse cx="55" cy="38" rx="14" ry="19" fill="#eee"/><circle cx="29" cy="39" r="6" fill="#111"/><circle cx="59" cy="39" r="6" fill="#111"/></svg></div><div><h1>Pip Flash</h1><p class="dim">Установка прошивки по USB-C</p></div></div>
+<section class="card">
+<h2>Прошивка Pip AI</h2>
+<p>Waveshare ESP32-S3-Touch-AMOLED-1.75C</p>
+<p id="build" class="dim">Загрузка сведений о сборке…</p>
+<p id="support" role="status" class="dim"></p>
+<p class="warn">Экспериментальная сборка. Работа AI на физическом устройстве пока не реализована. Обновление заменит прошивку и таблицу разделов. Сохранение данных гарантировать нельзя; сделай резервную копию, если они важны.</p>
+<label><input id="confirm" type="checkbox" disabled>У меня именно эта модель с 32 МБ flash. Я понимаю риск установки экспериментальной прошивки.</label>
+<button id="flash" disabled>Подключить и прошить</button>
+<progress id="progress" value="0" max="100" aria-label="Прогресс прошивки"></progress>
+<p id="percent" class="dim">0%</p>
+<p id="status" role="status" aria-live="polite">Подготовка…</p>
+<details><summary>Журнал прошивки</summary><pre id="log"></pre></details>
+</section>
+<section class="card">
+<h2>Как подключить</h2>
+<ol><li>Открой эту страницу в Chrome или Edge на компьютере.</li><li>Подключи брелок кабелем USB-C с передачей данных.</li><li>Нажми «Подключить и прошить» и выбери порт ESP32 / USB JTAG/serial.</li><li>Не отключай кабель до завершения записи и перезагрузки.</li></ol>
+<details><summary>Устройство не найдено?</summary><p>Зажми нижнюю кнопку BOOT, коротко нажми верхнюю кнопку и отпусти BOOT. Повтори подключение. Если автоматическая перезагрузка не сработала, перезапусти устройство вручную после завершения записи.</p><p>Закрой другие программы, использующие USB-порт. На Android Web Serial обычно недоступен: нужен компьютер или отдельный совместимый OTG-прошивальщик.</p></details>
+</section>
+<p class="dim">На основе <a href="https://github.com/NovikovVisuals/Pip-KeyPet">Pip-KeyPet</a> (MIT) и esptool-js. <a href="https://github.com/vasyakim2008-rgb/Pip-KeyPet/actions">Сборки GitHub</a>.</p>
+</main>
+<script type="module">
+const $=id=>document.getElementById(id);
+const supported=window.isSecureContext && !!navigator.serial && !!crypto.subtle;
+let ready=false,busy=false,parts=[],api=null;
+const expected=new Map([[0,[0x8000,'bootloader.bin']],[0x8000,[0x1000,'partition-table.bin']],[0xf000,[0x2000,'ota-data.bin']],[0x20000,[0x400000,'application.bin']]]);
+function log(s){const el=$('log');el.textContent=(el.textContent+String(s)+'\n').slice(-20000);el.scrollTop=el.scrollHeight;}
+function state(s){$('status').textContent=s;}
+function progress(n){n=Math.min(100,Math.max(0,Math.floor(n)));$('progress').value=n;$('percent').textContent=n+'%';}
+function buttons(){$('confirm').disabled=!ready||busy;$('flash').disabled=!ready||busy||!$('confirm').checked;}
+$('confirm').addEventListener('change',buttons);
+window.addEventListener('beforeunload',e=>{if(busy){e.preventDefault();e.returnValue='';}});
+async function prepare(){
+  try{
+    const response=await fetch('./firmware/manifest.json',{cache:'no-store'});
+    if(!response.ok)throw Error('Сборка прошивки ещё не опубликована (HTTP '+response.status+')');
+    const m=await response.json();
+    if(m.chip!=='ESP32-S3'||m.board!=='Waveshare ESP32-S3-Touch-AMOLED-1.75C'||!Array.isArray(m.parts)||m.parts.length!==expected.size)throw Error('Неверный манифест платы');
+    $('build').textContent='Pip AI '+m.version+' · '+String(m.commit).slice(0,7)+' · '+String(m.built).slice(0,10);
+    if(!supported){$('support').textContent='Этот браузер не поддерживает Web Serial. Открой страницу в Chrome или Edge на компьютере.';state('USB-прошивка здесь недоступна.');return;}
+    $('support').textContent='Web Serial доступен';
+    const seen=new Set();
+    for(const p of m.parts){
+      const rule=expected.get(p.address);
+      if(!rule||seen.has(p.address)||p.path!==rule[1]||!Number.isInteger(p.size)||p.size<=0||p.size>rule[0]||!(/^[a-f0-9]{64}$/).test(p.sha256))throw Error('Недопустимый сегмент прошивки');
+      seen.add(p.address);
+      const r=await fetch('./firmware/'+p.path+'?sha='+p.sha256,{cache:'no-store'});
+      if(!r.ok)throw Error('Не удалось скачать '+p.path);
+      const data=new Uint8Array(await r.arrayBuffer());
+      const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),b=>b.toString(16).padStart(2,'0')).join('');
+      if(data.length!==p.size||digest!==p.sha256)throw Error('Контрольная сумма не совпала: '+p.path);
+      parts.push({address:p.address,data});
+    }
+    parts.sort((a,b)=>a.address-b.address);
+    api=await import('https://unpkg.com/esptool-js@0.6.1/bundle.js');
+    ready=true;buttons();state('Файлы проверены. Подключи устройство.');
+  }catch(e){state('Не удалось подготовить прошивку: '+e.message);log(e.stack||e);buttons();}
+}
+$('flash').addEventListener('click',async()=>{
+  if(!ready||busy||!$('confirm').checked)return;
+  busy=true;buttons();progress(0);$('log').textContent='';
+  let transport=null,written=false;
+  try{
+    state('Выбери USB-порт ESP32…');
+    const port=await navigator.serial.requestPort({filters:[{usbVendorId:0x303a}]});
+    transport=new api.Transport(port,false);
+    const loader=new api.ESPLoader({transport,baudrate:460800,terminal:{clean(){},writeLine:log,write:log}});
+    state('Определяю чип…');
+    const detected=await loader.main();
+    const chip=String(loader.chip?.CHIP_NAME||detected||'');
+    if(!/^ESP32-S3(?:\b|$)/i.test(chip))throw Error('Обнаружен неподходящий чип: '+chip);
+    log('Чип: '+chip);
+    const total=parts.reduce((sum,p)=>sum+p.data.length,0);
+    const done=parts.map(()=>0);
+    state('Записываю прошивку. Не отключай кабель!');
+    await loader.writeFlash({fileArray:parts,flashMode:'keep',flashFreq:'keep',flashSize:'keep',eraseAll:false,compress:true,
+      reportProgress:(i,n,size)=>{if(parts[i]&&size>0){done[i]=Math.min(1,n/size)*parts[i].data.length;progress(99*done.reduce((a,b)=>a+b,0)/total);}}
+    });
+    written=true;progress(100);state('Запись завершена. Перезагружаю Пипа…');
+    await transport.setDTR(false);await transport.setRTS(true);
+    await new Promise(r=>setTimeout(r,150));await transport.setRTS(false);
+    state('Прошивка записана. Пип должен перезагрузиться.');
+  }catch(e){state(written?'Запись завершена, но автоматический перезапуск не удался. Перезапусти Пипа вручную.':(e.name==='NotFoundError'?'Порт не выбран. Можно попробовать снова.':'Ошибка: '+e.message+'. Не отключай кабель во время записи; после ошибки можно повторить.'));log(e.stack||e);}
+  finally{if(transport){try{await transport.disconnect();}catch(e){log('Закрытие порта: '+e.message);}}busy=false;buttons();}
+});
+prepare();
+</script>
+</body>
+</html>
