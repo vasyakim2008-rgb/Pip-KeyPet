@@ -7,6 +7,11 @@
 #define PIP_STT_WAV_HEADER 44
 /* Dedicated data sector; identical layout in sim/web/provision.js. */
 #define PIP_KEY_ADDRESS 0x12000u
+#define PIP_CHAT_KEY_ADDRESS 0x13000u
+#define PIP_CHAT_URL "https://api.deepseek.com/chat/completions"
+#define PIP_CHAT_MODEL "deepseek-flash"
+#define PIP_CHAT_MAX_TOKENS 200
+#define PIP_CHAT_SYSTEM "Ты Пип, дружелюбный цифровой питомец. Отвечай по-русски кратко, в 1–3 предложениях."
 #define PIP_KEY_SECTOR 4096u
 #define PIP_KEY_SUBTYPE 0x40u
 #define PIP_KEY_RECORD (16u + PIP_STT_KEY_MAX)

@@ -20,3 +20,16 @@ bool pip_stt_set_key(const char *key); /* empty clears; ESP flash, simulator RAM
 void pip_stt_snapshot(pip_stt_snapshot_t *out);
 bool pip_stt_start(void);             /* explicit request: copies completed recorder PCM */
 void pip_stt_cancel(void);            /* discard result; native request may finish in background */
+
+/* Same HTTPS worker, independent credential and reply. No automatic AI queries. */
+typedef struct {
+    pip_stt_state_t state;
+    pip_stt_error_t error;
+    bool key_set, busy;
+    int http_code;
+    char reply[PIP_STT_TEXT_MAX];
+} pip_chat_snapshot_t;
+bool pip_chat_set_key(const char *key);
+void pip_chat_snapshot(pip_chat_snapshot_t *out);
+bool pip_chat_start(void); /* send only the already recognized text */
+void pip_chat_cancel(void);

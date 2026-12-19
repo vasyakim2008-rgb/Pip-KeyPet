@@ -55,6 +55,17 @@ int main(void)
     assert(!pip_stt_start()); pip_stt_snapshot(&st); assert(st.key_set && st.error==PIP_STT_ERR_UNAVAILABLE);
     pip_stt_cancel(); pip_stt_snapshot(&st); assert(st.state==PIP_STT_IDLE && st.key_set);
     assert(pip_stt_set_key("")); pip_stt_snapshot(&st); assert(!st.key_set);
-    puts("STT protocol and desktop behavior OK");
+    pip_chat_snapshot_t llm;
+    assert(!pip_chat_start()); pip_chat_snapshot(&llm); assert(llm.error==PIP_STT_ERR_KEY);
+    assert(!pip_chat_set_key("invalid key"));
+    assert(pip_chat_set_key("dummy-deepseek-key"));
+    pip_chat_snapshot(&llm); assert(llm.key_set && llm.state==PIP_STT_IDLE);
+    pip_stt_snapshot(&st); assert(!st.key_set); /* independent credentials */
+    assert(!pip_chat_start()); pip_chat_snapshot(&llm); assert(llm.error==PIP_STT_ERR_UNAVAILABLE);
+    pip_chat_cancel(); pip_chat_snapshot(&llm); assert(llm.key_set && llm.state==PIP_STT_IDLE);
+    assert(pip_stt_set_key("dummy-stt-key"));
+    assert(pip_chat_set_key("")); pip_chat_snapshot(&llm); assert(!llm.key_set);
+    pip_stt_snapshot(&st); assert(st.key_set);
+    puts("STT and DeepSeek credential contracts passed");
 }
 

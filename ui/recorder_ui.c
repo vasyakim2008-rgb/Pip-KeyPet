@@ -15,13 +15,14 @@ EM_JS(void, browser_capture, (int enabled), {
 
 static struct {
     lv_obj_t *status, *detail, *duration, *meter, *record, *play;
-    lv_obj_t *screen, *recognize, *key, *overlay, *input, *hint;
+    lv_obj_t *screen, *recognize, *key, *overlay, *input, *hint, *chat_text;
     lv_timer_t *timer;
-    bool result_shown;
+    bool result_shown, chat_key, chat_view;
     uint32_t last_input;
     unsigned received;
     bool source_on;
 } v;
+static pip_chat_snapshot_t ui_chat; /* UI thread only; avoid another 1 KB on its stack */
 static void tick(lv_timer_t *t);
 static void source(bool on)
 {
@@ -71,6 +72,13 @@ static void label(lv_obj_t *o, const char *txt)
 static void close_overlay(lv_event_t *e)
 {
     (void)e;
+    if (v.chat_view) {
+        pip_chat_snapshot(&ui_chat);
+        if (ui_chat.state == PIP_STT_RUNNING) pip_chat_cancel();
+    }
+    if (v.chat_view || v.chat_key) v.result_shown = false;
+    v.chat_view = v.chat_key = false;
+    v.chat_text = NULL;
     if (v.input) lv_textarea_set_text(v.input, "");
     if (v.overlay) lv_obj_delete(v.overlay);
     v.overlay = v.input = v.hint = NULL;
@@ -94,7 +102,7 @@ static void save_key(lv_event_t *e)
         lv_label_set_text(v.hint, "Без пробелов, до 128 знаков");
         return;
     }
-    if (!pip_stt_set_key(key)) {
+    if (!(v.chat_key ? pip_chat_set_key(key) : pip_stt_set_key(key))) {
         lv_label_set_text(v.hint, "Не удалось сохранить");
         return;
     }
@@ -107,15 +115,16 @@ static void keyboard_event(lv_event_t *e)
     if (lv_event_get_code(e) == LV_EVENT_READY) save_key(e);
     else close_overlay(e);
 }
-static void open_key(lv_event_t *e)
+static void key_editor(bool is_chat)
 {
-    (void)e;
     if (v.overlay) return;
     pip_stt_snapshot_t st;
     pip_stt_snapshot(&st);
     if (st.busy) return;
+    pip_chat_snapshot(&ui_chat);
+    v.chat_key = is_chat;
     lv_obj_t *o = new_overlay();
-    th_text_at(o, th->body, th->text, "Deepgram API", -1, 44);
+    th_text_at(o, th->body, th->text, is_chat ? "DeepSeek API" : "Deepgram API", -1, 44);
     v.input = lv_textarea_create(o);
     lv_obj_set_size(v.input, 310, 52);
     lv_obj_align(v.input, LV_ALIGN_TOP_MID, 0, 94);
@@ -124,7 +133,7 @@ static void open_key(lv_event_t *e)
     lv_textarea_set_max_length(v.input, PIP_STT_KEY_MAX);
     lv_textarea_set_password_mode(v.input, true);
     lv_textarea_set_password_show_time(v.input, 0);
-    lv_textarea_set_placeholder_text(v.input, st.key_set ? "Новый ключ (пусто — удалить)" : "Введи API-ключ");
+    lv_textarea_set_placeholder_text(v.input, (is_chat ? ui_chat.key_set : st.key_set) ? "Новый ключ (пусто — удалить)" : "Введи API-ключ");
 #ifdef ESP_PLATFORM
     v.hint = th_text_at(o, th->small, th->dim, "Ключ сохраняется на Пипе", -1, 151);
 #else
@@ -139,14 +148,19 @@ static void open_key(lv_event_t *e)
     th_button_at(o, 92, 361, 136, "Сохранить", true, save_key);
     th_button_at(o, 238, 361, 136, "Отмена", false, close_overlay);
 }
-static void show_result(const char *text)
+static void open_key(lv_event_t *e) { (void)e; key_editor(false); }
+static void open_chat_key(lv_event_t *e)
 {
-    if (v.overlay) return;
-    v.result_shown = true;
-    lv_obj_t *o = new_overlay();
-    th_text_at(o, th->body, th->text, "Распознанный текст", -1, 48);
+    (void)e;
+    pip_chat_snapshot(&ui_chat);
+    if (ui_chat.busy) return;
+    close_overlay(NULL);
+    key_editor(true);
+}
+static lv_obj_t *text_area(lv_obj_t *o, const char *text, int height)
+{
     lv_obj_t *area = lv_obj_create(o);
-    lv_obj_set_size(area, 326, 239);
+    lv_obj_set_size(area, 326, height);
     lv_obj_align(area, LV_ALIGN_TOP_MID, 0, 101);
     lv_obj_set_style_bg_color(area, lv_color_hex(th->panel), 0);
     lv_obj_set_style_border_width(area, 0, 0);
@@ -157,6 +171,34 @@ static void show_result(const char *text)
     lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
     lv_label_set_text(l, text);
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_LEFT, 0);
+    return l;
+}
+static void ask_chat(lv_event_t *e)
+{
+    (void)e;
+    pip_chat_snapshot(&ui_chat);
+    if (ui_chat.busy) return;
+    if (!ui_chat.key_set) { open_chat_key(NULL); return; }
+    bool cached = ui_chat.state == PIP_STT_DONE;
+    close_overlay(NULL);
+    lv_obj_t *o = new_overlay();
+    v.chat_view = true;
+    th_text_at(o, th->body, th->text, "Ответ Пипа", -1, 48);
+    v.chat_text = text_area(o, cached ? ui_chat.reply : "Отправляю в DeepSeek…", 239);
+    th_button_at(o, 168, 361, 130, "Назад", false, close_overlay);
+    if (!cached) pip_chat_start();
+    tick(NULL);
+}
+static void show_result(const char *text)
+{
+    if (v.overlay) return;
+    v.result_shown = true;
+    lv_obj_t *o = new_overlay();
+    th_text_at(o, th->body, th->text, "Распознанный текст", -1, 48);
+    text_area(o, text, 186);
+    pip_chat_snapshot(&ui_chat);
+    th_button_at(o, 77, 302, 147, ui_chat.state == PIP_STT_DONE ? "Ответ" : "Спросить", true, ask_chat);
+    th_button_at(o, 242, 302, 147, "Ключ ИИ", false, open_chat_key);
     th_button_at(o, 168, 361, 130, "Назад", false, close_overlay);
 }
 static void recognize(lv_event_t *e)
@@ -226,6 +268,17 @@ static void tick(lv_timer_t *t)
     }
     pip_stt_snapshot_t st;
     pip_stt_snapshot(&st);
+    if (v.chat_view && v.chat_text) {
+        pip_chat_snapshot(&ui_chat);
+        const char *msg = ui_chat.state == PIP_STT_DONE ? ui_chat.reply : "DeepSeek отвечает…";
+        if (ui_chat.state == PIP_STT_ERROR) {
+            msg = ui_chat.error == PIP_STT_ERR_NETWORK ? "Нет связи с DeepSeek" :
+                ui_chat.error == PIP_STT_ERR_SERVICE ? "Ошибка сервера DeepSeek" :
+                ui_chat.error == PIP_STT_ERR_KEY ? "Нужен ключ DeepSeek" :
+                ui_chat.error == PIP_STT_ERR_EMPTY ? "Пустой ответ DeepSeek" : stt_error(ui_chat.error);
+        } else if (ui_chat.state == PIP_STT_IDLE) msg = "Запрос отменён";
+        label(v.chat_text, msg);
+    }
     if (!active && in.state == PIP_REC_READY) {
         detail = "Распознать → Deepgram";
         if (st.state == PIP_STT_RUNNING) { status = "Распознаю…"; detail = "Отправка в Deepgram"; }
@@ -286,6 +339,7 @@ void recorder_ui_close(void)
     pip_stt_cancel();
     close_overlay(NULL);
     memset(&v, 0, sizeof v);
+    memset(&ui_chat, 0, sizeof ui_chat);
 }
 bool recorder_ui_button(int id)
 {

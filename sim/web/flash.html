@@ -27,17 +27,22 @@ progress{display:block;width:100%;height:12px;accent-color:var(--mint);margin:16
 <h2>Прошивка</h2>
 <p>Waveshare ESP32-S3-Touch-AMOLED-1.75C · 32 МБ flash</p>
 <div class="meta"><span id="version">Проверяю сборку…</span><span id="mode">Проверяю USB…</span></div>
-<p class="warning">Экспериментальная версия. Распознавание речи через Deepgram; голосовой ИИ на плате ещё в разработке. Не используй на других моделях ESP32.</p>
+<p class="warning">Экспериментальная версия. Deepgram распознаёт речь, DeepSeek формирует текстовые ответы. Озвучка на плате ещё в разработке. Не используй на других моделях ESP32.</p>
 </section>
 <section class="card">
-<h2>Настройка Deepgram</h2>
-<p>Необязательно: введи API-ключ сейчас, чтобы не печатать его на экране Пипа.</p>
-<label class="field-label" for="sttKey">API-ключ Deepgram</label>
+<h2>Настройка ИИ</h2>
+<p>Оба ключа необязательны. Вставь их сейчас, чтобы не печатать на экране Пипа.</p>
+<label class="field-label" for="sttKey">Deepgram · распознавание речи</label>
 <input id="sttKey" type="password" placeholder="Вставь ключ" autocomplete="off" autocapitalize="off" spellcheck="false" disabled>
 <p class="field-note"><a href="https://console.deepgram.com/" target="_blank" rel="noopener noreferrer">Получить тестовый ключ</a> · Пустое поле оставит старый ключ.</p>
-<label><input id="clearKey" type="checkbox" disabled> <span>Удалить ранее сохранённый ключ</span></label>
+<label><input id="clearKey" type="checkbox" disabled> <span>Удалить ключ Deepgram</span></label>
 <p id="keyStatus" class="key-status" role="status">Проверяю поддержку настройки…</p>
-<p class="warning">Ключ будет записан по USB и сохранён в незашифрованной памяти платы. Не используй основной или рабочий ключ. На сервер он не загружается.</p>
+<label class="field-label" for="chatKey">DeepSeek · нейросеть</label>
+<input id="chatKey" type="password" placeholder="Вставь ключ DeepSeek" autocomplete="off" autocapitalize="off" spellcheck="false" disabled>
+<p class="field-note"><a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">Получить ключ DeepSeek</a> · Пустое поле оставит старый ключ.</p>
+<label><input id="clearChat" type="checkbox" disabled> <span>Удалить ключ DeepSeek</span></label>
+<p id="chatStatus" class="key-status" role="status">Проверяю поддержку настройки…</p>
+<p class="warning">Ключи записываются по USB в незашифрованную память платы. Не используй рабочие ключи. Ключи не загружаются на GitHub; запросы к API тарифицируются отдельно.</p>
 </section>
 <section class="card">
 <h2>Подключение</h2>
@@ -51,30 +56,40 @@ progress{display:block;width:100%;height:12px;accent-color:var(--mint);margin:16
 <details><summary>Журнал прошивки</summary><pre id="log"></pre></details>
 </section>
 <section class="card"><h2>Если не получается</h2><p>Открой сайт в обычном Chrome, не во встроенном браузере приложения. На Android используется экспериментальный WebUSB; доступ зависит от телефона, кабеля и USB-драйвера. На компьютере используй Chrome или Edge.</p><p>Если запись завершилась, но экран не включился, отключи кабель и перезапусти брелок обычной верхней кнопкой. Если запись оборвалась, снова войди в загрузчик и повтори установку.</p><a href="https://github.com/vasyakim2008-rgb/Pip-KeyPet/actions/workflows/pages.yml">Проверить сборку на GitHub</a></section>
-<footer>Open source · ESP32-S3 · API-ключ необязателен</footer>
+<footer>Open source · ESP32-S3 · API-ключи необязательны</footer>
 </main>
 <script type="module">
-import {PROVISION, validKey, buildProvision, hasProvisionPartition} from './provision.js';
+import {PROVISION, AI_PROVISION, validKey, buildProvision, hasProvisionPartition} from './provision.js?v=080';
 const $ = id => document.getElementById(id);
 const state = s => { $('state').textContent = s; };
 const log = s => { const el = $('log'); el.textContent = (el.textContent + String(s)).slice(-24000); el.scrollTop = el.scrollHeight; };
 const board = 'Waveshare ESP32-S3-Touch-AMOLED-1.75C';
 const limits = new Map([[0,0x8000],[0x8000,0x9000],[0xf000,0x11000],[0x11000,0x12000],[0x20000,0x420000]]);
 const required = [0,0x8000,0xf000,0x20000];
-let serial, ESPLoader, Transport, CryptoJS, files, busy = false, ready = false, supportsKey = false;
+let serial, ESPLoader, Transport, CryptoJS, files, busy = false, ready = false, supportsKey = false, supportsChat = false;
+const keySlots = [
+  {slot:PROVISION, manifest:'provision', key:'sttKey', clear:'clearKey', status:'keyStatus', name:'Deepgram', supported:()=>supportsKey},
+  {slot:AI_PROVISION, manifest:'ai_provision', key:'chatKey', clear:'clearChat', status:'chatStatus', name:'DeepSeek', supported:()=>supportsChat}
+];
 function updateButton() {
-  const key = $('sttKey'), clear = $('clearKey'), ok = validKey(key.value);
-  key.disabled = busy || !ready || !supportsKey || clear.checked;
-  clear.disabled = busy || !ready || !supportsKey;
-  $('keyStatus').classList.toggle('invalid', supportsKey && !ok);
-  $('keyStatus').textContent = !supportsKey ? (ready ? 'Эта сборка не поддерживает запись ключа' : 'Проверяю поддержку настройки…') :
-    clear.checked ? 'Ключ будет удалён с Пипа' : !ok ? 'Ключ: до 128 символов, без пробелов' :
-    key.value ? 'Ключ будет записан только на Пипа' : 'Существующий ключ останется без изменений';
-  $('flash').disabled = busy || !ready || !$('confirm').checked || (supportsKey && !clear.checked && !ok);
+  let invalid = false;
+  for (const f of keySlots) {
+    const key = $(f.key), clear = $(f.clear), status = $(f.status), supported = f.supported(), ok = validKey(key.value);
+    key.disabled = busy || !ready || !supported || clear.checked;
+    clear.disabled = busy || !ready || !supported;
+    status.classList.toggle('invalid', supported && !ok);
+    status.textContent = !supported ? (ready ? 'Эта сборка не поддерживает запись ключа' : 'Проверяю поддержку настройки…') :
+      clear.checked ? 'Ключ будет удалён с Пипа' : !ok ? 'Ключ: до 128 символов, без пробелов' :
+      key.value ? 'Ключ будет записан только на Пипа' : 'Существующий ключ останется без изменений';
+    invalid ||= supported && !clear.checked && !ok;
+  }
+  $('flash').disabled = busy || !ready || !$('confirm').checked || invalid;
 }
 $('confirm').onchange = updateButton;
-$('sttKey').oninput = updateButton;
-$('clearKey').onchange = () => { if ($('clearKey').checked) $('sttKey').value = ''; updateButton(); };
+for (const f of keySlots) {
+  $(f.key).oninput = updateButton;
+  $(f.clear).onchange = () => { if ($(f.clear).checked) $(f.key).value = ''; updateButton(); };
+}
 $('retry').onclick = () => location.reload();
 const hex = bytes => Array.from(new Uint8Array(bytes), x => x.toString(16).padStart(2,'0')).join('');
 async function checkedFetch(url) {
@@ -101,12 +116,15 @@ async function loadFirmware() {
     if ((p.address === 0 || p.address === 0x20000) && data[0] !== 0xe9) throw new Error('Неверный образ ESP');
     return {address:p.address,data};
   }));
-  if (manifest.provision !== undefined) {
-    if (!manifest.provision || !Object.keys(PROVISION).every(k => manifest.provision[k] === PROVISION[k]) ||
-        !hasProvisionPartition(parts.find(p => p.address === 0x8000)?.data)) {
-      throw new Error('Неверный раздел конфигурации ключа');
+  for (const f of keySlots) {
+    const metadata = manifest[f.manifest];
+    if (metadata === undefined) continue;
+    if (!metadata || !Object.keys(f.slot).every(k => metadata[k] === f.slot[k]) ||
+        !hasProvisionPartition(parts.find(p => p.address === 0x8000)?.data, f.slot)) {
+      throw new Error('Неверный раздел конфигурации ' + f.name);
     }
-    supportsKey = true;
+    if (f.slot === PROVISION) supportsKey = true;
+    else supportsChat = true;
   }
   return parts.sort((a,b) => a.address-b.address);
 }
@@ -132,7 +150,8 @@ $('flash').onclick = async () => {
   if (busy || !ready || !$('confirm').checked) return;
   busy = true; updateButton(); $('confirm').disabled = true;
   $('progress').value = 0; $('log').textContent = '';
-  let transport, written = false, resetError = false, privateBlock = null;
+  let transport, written = false, resetError = false;
+  const privateBlocks = [], keyResults = [];
   try {
     // The chooser must run directly from the user gesture, before network or other awaits.
     const port = await serial.requestPort({filters:[{usbVendorId:0x303a}]});
@@ -143,12 +162,16 @@ $('flash').onclick = async () => {
     if (loader.chip?.CHIP_NAME !== 'ESP32-S3') throw new Error('Это не ESP32-S3. Запись отменена.');
     const size = await loader.detectFlashSize();
     if (size !== '32MB') throw new Error('Ожидалось 32 МБ flash, обнаружено: ' + (size || 'неизвестно') + '. Запись отменена.');
-    const keyAction = supportsKey && ($('clearKey').checked ? 'clear' : $('sttKey').value ? 'set' : '');
     const selected = [...files];
-    if (keyAction) {
-      // Only after chip/size/partition checks. Never place the private block in manifest or logs.
-      privateBlock = buildProvision(keyAction === 'clear' ? '' : $('sttKey').value);
-      selected.push({address:PROVISION.address,data:privateBlock});
+    for (const f of keySlots) {
+      if (!f.supported()) continue;
+      const clear = $(f.clear).checked, key = $(f.key).value;
+      if (!clear && !key) continue;
+      // Build private blocks only after chip/size/partition checks.
+      const block = buildProvision(clear ? '' : key);
+      privateBlocks.push(block);
+      selected.push({address:f.slot.address,data:block});
+      keyResults.push(f.name + (clear ? ': ключ удалён.' : ': ключ записан.'));
     }
     state('Записываю прошивку. Не отключай кабель!');
     const total = selected.reduce((n,p) => n+p.data.length,0);
@@ -158,18 +181,18 @@ $('flash').onclick = async () => {
       reportProgress(i,n,max) {
         const previous = selected.slice(0,i).reduce((s,p)=>s+p.data.length,0);
         const percent = Math.min(99,Math.floor((previous+selected[i].data.length*Math.min(1,n/Math.max(1,max)))/total*100));
-        $('progress').value=percent; state((selected[i].address === PROVISION.address ? 'Настройка ключа: ' : 'Запись и проверка: ')+percent+'%. Не отключай кабель.');
+        $('progress').value=percent; state((keySlots.some(f=>f.slot.address===selected[i].address) ? 'Настройка ключа: ' : 'Запись и проверка: ')+percent+'%. Не отключай кабель.');
       }
     });
     written = true; $('progress').value=100;
     try { await loader.after('hard_reset'); } catch(e) { resetError=true; log('\nПерезапуск: '+e.message); }
-    state((resetError?'Запись проверена. Перезапусти Пипа вручную.':'Прошивка записана и проверена! Пип перезагружается.') + (keyAction === 'set' ? ' Ключ записан.' : keyAction === 'clear' ? ' Ключ удалён.' : ''));
+    state((resetError?'Запись проверена. Перезапусти Пипа вручную.':'Прошивка записана и проверена! Пип перезагружается.') + (keyResults.length ? ' ' + keyResults.join(' ') : ''));
   } catch(e) {
     state(e.name==='NotFoundError'?'Устройство не выбрано. Попробуй ещё раз.':'Ошибка: '+(e.message||e)+'. Если запись прервалась, повтори её в режиме загрузчика.');
     log('\n'+(e.stack||e));
   } finally {
-    if (privateBlock) privateBlock.fill(0);
-    $('sttKey').value = ''; $('clearKey').checked = false;
+    privateBlocks.forEach(block=>block.fill(0));
+    for (const f of keySlots) { $(f.key).value = ''; $(f.clear).checked = false; }
     if (transport) try { await transport.disconnect(); } catch(e) { log('\nЗакрытие USB: '+e.message); }
     busy=false; $('confirm').disabled=false; $('confirm').checked=false; updateButton();
     if(written) $('flash').textContent='Прошить повторно';

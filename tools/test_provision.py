@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the exact build-manifest partition checks."""
 import struct
-from package_web_firmware import verify_provision_partition
+from package_web_firmware import verify_provision_partition, AI_PROVISION
 
 def entry(kind, subtype, offset, size, label, flags=0):
     return struct.pack("<HBBII16sI", 0x50AA, kind, subtype, offset, size, label, flags)
@@ -21,4 +21,16 @@ for broken in (phy + app + end,
         pass
     else:
         raise AssertionError("Invalid table accepted")
+llm = entry(1, 0x40, 0x13000, 0x1000, b"pipllm")
+verify_provision_partition(phy + cfg + llm + app + end)
+verify_provision_partition(phy + cfg + llm + app + end, AI_PROVISION)
+for broken in (phy + cfg + app + end,
+               phy + cfg + entry(1, 0x40, 0x13000, 0x2000, b"pipllm") + app + end,
+               phy + cfg + entry(1, 0x40, 0x12000, 0x1000, b"pipllm") + app + end):
+    try:
+        verify_provision_partition(broken, AI_PROVISION)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Invalid DeepSeek slot accepted")
 print("Provisioning partition packaging checks passed")

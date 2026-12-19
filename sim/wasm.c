@@ -104,6 +104,13 @@ EMSCRIPTEN_KEEPALIVE int sim_stt_key_save(void)
     memset(stt_key_input, 0, sizeof stt_key_input);
     return ok;
 }
+EMSCRIPTEN_KEEPALIVE int sim_chat_key_save(void)
+{
+    stt_key_input[PIP_STT_KEY_MAX] = 0;
+    bool ok = pip_chat_set_key(stt_key_input);
+    memset(stt_key_input, 0, sizeof stt_key_input);
+    return ok;
+}
 EMSCRIPTEN_KEEPALIVE void sim_stt_cancel(void) { pip_stt_cancel(); }
 EMSCRIPTEN_KEEPALIVE int sim_rec_active(void) { return pip_rec_wanted(); }
 EMSCRIPTEN_KEEPALIVE void sim_say(int sound) { voice_say(sound); }

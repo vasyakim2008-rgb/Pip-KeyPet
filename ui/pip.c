@@ -1305,7 +1305,7 @@ void pip_ai_settings_page(lv_obj_t *scr, int page)
         ai_row("API-ключ", ai_edit_click, 2);
         ai_note("Ключ только до закрытия страницы.");
 #else
-        ai_note("Сетевой API на ESP32 пока не подключён.");
+        ai_note("DeepSeek через Микрофон → Спросить.");
 #endif
     } else if (page == 1) {
         ai_option_row(AI_LANG);
@@ -1343,7 +1343,7 @@ void pip_ai_settings_page(lv_obj_t *scr, int page)
         ai_row("Очистить память", ai_action_click, 3);
 #endif
     } else {
-        ai_note("Pip AI v0.7.1");
+        ai_note("Pip AI v0.8.0");
         ai_note("Pip-KeyPet / NovikovVisuals");
 #ifdef __EMSCRIPTEN__
         ai_note("WASM / Web Speech");
@@ -1351,7 +1351,7 @@ void pip_ai_settings_page(lv_obj_t *scr, int page)
 #else
         ai_note("ESP32-S3 / LVGL");
         ai_note("Wi-Fi: 2,4 ГГц");
-        ai_note("AI API: в разработке");
+        ai_note("AI API: DeepSeek (текст)");
 #endif
     }
     th_text_at(scr, th->small, th->dim, "Нижняя кнопка: назад", -1, 388);

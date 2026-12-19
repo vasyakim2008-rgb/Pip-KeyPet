@@ -1,5 +1,6 @@
 /* Local-only provisioning. Keep the record format in sync with ui/stt_protocol.c. */
 export const PROVISION = Object.freeze({address: 0x12000, size: 4096, type: 1, subtype: 0x40, label: 'pipcfg', format: 'pipkey-v1'});
+export const AI_PROVISION = Object.freeze({...PROVISION, address: 0x13000, label: "pipllm"});
 export function validKey(key) {
   return typeof key === 'string' && key.length <= 128 && !/[^\x21-\x7e]/.test(key);
 }
@@ -25,7 +26,7 @@ export function buildProvision(key) {
   secret.fill(0);
   return bytes;
 }
-export function hasProvisionPartition(data) {
+export function hasProvisionPartition(data, slot = PROVISION) {
   if (!(data instanceof Uint8Array) || data.length < 32) return false;
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   let found = false;
@@ -35,10 +36,10 @@ export function hasProvisionPartition(data) {
     if (magic !== 0x50aa) return false;
     const addr = view.getUint32(i+4, true), size = view.getUint32(i+8, true);
     const label = String.fromCharCode(...data.slice(i+12,i+28)).split('\0')[0];
-    const overlaps = addr < PROVISION.address + PROVISION.size && addr + size > PROVISION.address;
-    if (label === PROVISION.label) {
-      if (found || data[i+2] !== PROVISION.type || data[i+3] !== PROVISION.subtype ||
-          addr !== PROVISION.address || size !== PROVISION.size || view.getUint32(i+28,true) !== 0) return false;
+    const overlaps = addr < slot.address + slot.size && addr + size > slot.address;
+    if (label === slot.label) {
+      if (found || data[i+2] !== slot.type || data[i+3] !== slot.subtype ||
+          addr !== slot.address || size !== slot.size || view.getUint32(i+28,true) !== 0) return false;
       found = true;
     } else if (overlaps) return false;
   }

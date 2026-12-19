@@ -192,7 +192,7 @@ M._sim_init((Math.random() * 2 ** 31) >>> 0);
 /* Pip AI v0.2: browser speech bridge, no API key. */
 const aiPanel = document.createElement('section');
 aiPanel.style.cssText = 'padding:16px;margin:12px;border:1px solid #444;border-radius:12px;color:inherit';
-aiPanel.innerHTML = '<strong>Pip AI v0.7.1 / диагностика</strong><p id="ai-status" role="status">Готов</p><p id="ai-text"></p><p id="ai-diag"></p><meter id="ai-level" min="0" max="100" value="0" style="width:100%"></meter><button id="ai-start">Начать разговор</button> <button id="ai-stop">Отмена</button>';
+aiPanel.innerHTML = '<strong>Pip AI v0.8.0 / диагностика</strong><p id="ai-status" role="status">Готов</p><p id="ai-text"></p><p id="ai-diag"></p><meter id="ai-level" min="0" max="100" value="0" style="width:100%"></meter><button id="ai-start">Начать разговор</button> <button id="ai-stop">Отмена</button>';
 document.body.append(aiPanel);
 const aiStatus = aiPanel.querySelector('#ai-status'), aiText = aiPanel.querySelector('#ai-text');
 let recognition = null, generation = 0, timeout = null, apiRequest = null;
@@ -268,7 +268,7 @@ apiBox.style.cssText='display:grid;gap:8px;margin-top:16px';
 apiBox.innerHTML=`<details hidden><summary>Внутренние параметры</summary>
 <label>Провайдер <select id="ai-provider"><option value="demo">Демо (без ключа)</option><option value="deepseek">DeepSeek</option><option value="openai">OpenAI</option><option value="gemini">Gemini (совместимый API)</option><option value="custom">OpenAI-совместимый API</option></select></label>
 <label>URL API <input id="ai-url" type="url" style="width:100%" placeholder="https://api.deepseek.com/chat/completions"></label>
-<label>Модель <input id="ai-model" style="width:100%" placeholder="deepseek-chat"></label>
+<label>Модель <input id="ai-model" style="width:100%" placeholder="deepseek-flash"></label>
 <label>API-ключ <input id="ai-key" type="password" autocomplete="off" style="width:100%"></label>
 <small>Ключ не сохраняется. Используй только доверенный HTTPS API. Браузер может блокировать запросы CORS.</small>
 <label><input id="ai-speak" type="checkbox" checked> Озвучивать ответы</label>
@@ -301,12 +301,30 @@ sttBox.querySelector('button').onclick = () => {
   if (ok) { input.value = ''; status.textContent = val ? 'Ключ задан на этот сеанс' : 'Ключ удалён'; }
   else status.textContent = 'Подожди завершения распознавания';
 };
+const chatBox = document.createElement('details');
+chatBox.style.cssText = 'margin-top:16px';
+chatBox.innerHTML = '<summary>DeepSeek — ответ на запись</summary><p>Ключ только до перезагрузки. Введи тестовый ключ и после распознавания нажми «Спросить».</p><input type="password" autocomplete="off" placeholder="API-ключ DeepSeek" style="width:100%"><button>Сохранить / удалить пустым</button><p role="status"></p>';
+aiPanel.append(chatBox);
+chatBox.querySelector('button').onclick = () => {
+  const input = chatBox.querySelector('input'), status = chatBox.querySelector('[role=status]');
+  const val = input.value;
+  if (val.length > 128 || /[^\x21-\x7e]/.test(val)) { status.textContent = 'Ключ без пробелов, до 128 символов'; return; }
+  const ptr = M._sim_stt_key_buf();
+  const buf = M.HEAPU8.subarray(ptr, ptr + 129);
+  buf.fill(0);
+  new TextEncoder().encodeInto(val, buf);
+  const ok = M._sim_chat_key_save();
+  buf.fill(0);
+  if (ok) { input.value = ''; status.textContent = val ? 'Ключ задан на этот сеанс' : 'Ключ удалён'; }
+  else status.textContent = 'Подожди завершения запроса';
+};
 const field = id => apiBox.querySelector('#ai-'+id);
-const presets={deepseek:['https://api.deepseek.com/chat/completions','deepseek-chat'],openai:['https://api.openai.com/v1/chat/completions','gpt-4o-mini'],gemini:['https://generativelanguage.googleapis.com/v1beta/openai/chat/completions','']};
+const presets={deepseek:['https://api.deepseek.com/chat/completions','deepseek-flash'],openai:['https://api.openai.com/v1/chat/completions','gpt-4o-mini'],gemini:['https://generativelanguage.googleapis.com/v1beta/openai/chat/completions','']};
 let historyAI=[];
 const prefs=['provider','url','model','speak','name','personality','lang','wait','voice','rate','pitch','volume','memory'];
 let savedVoice='';
 try {const saved=JSON.parse(localStorage.getItem('pip-ai-prefs-v1')||'{}'); for(const k of prefs){if(!(k in saved))continue;const el=field(k);if(k==='voice'){savedVoice=String(saved[k]);continue;}if(el.type==='checkbox')el.checked=!!saved[k];else el.value=String(saved[k]);}}catch{}
+if (field('provider').value==='deepseek' && ['deepseek-chat','deepseek-reasoner','deepseek-v4-flash'].includes(field('model').value)) field('model').value='deepseek-flash';
 function refreshVoices(){const el=field('voice'), selected=el.value||savedVoice;el.replaceChildren(new Option('Автоматически',''));for(const v of window.speechSynthesis?.getVoices()||[])el.add(new Option(v.name+' ('+v.lang+')',v.voiceURI));if([...el.options].some(o=>o.value===selected))el.value=selected;}
 refreshVoices();window.speechSynthesis?.addEventListener('voiceschanged',refreshVoices);field('voice').onchange=()=>{savedVoice=field('voice').value;};
 function configureVoice(u){u.lang=field('lang').value;u.rate=Number(field('rate').value);u.pitch=Number(field('pitch').value);u.volume=Number(field('volume').value);const voices=window.speechSynthesis.getVoices();const v=voices.find(v=>v.voiceURI===field('voice').value)||voices.find(v=>v.lang.toLowerCase().startsWith(u.lang.slice(0,2).toLowerCase()));if(v)u.voice=v;}
@@ -325,7 +343,7 @@ async function answerAI(question,id){
       const model=field('model').value.trim(), key=field('key').value.trim(); if(!model || !key) throw Error('Укажи модель и API-ключ');
       const preset=presets[field('provider').value];if(preset && url.origin!==new URL(preset[0]).origin)throw Error('Неверный адрес провайдера');
       const ctrl=apiRequest=new AbortController(); timeout=setTimeout(()=>ctrl.abort(),30000);
-      const res=await fetch(url.href,{method:'POST',redirect:'error',credentials:'omit',signal:ctrl.signal,headers:{'Content-Type':'application/json','Authorization':'Bearer '+key},body:JSON.stringify({model,messages:[{role:'system',content:'Твоё имя: '+field('name').value+'. '+field('personality').value+' Язык: '+field('lang').value},...(field('memory').checked?historyAI:[]),{role:'user',content:question}],stream:false})});
+      const res=await fetch(url.href,{method:'POST',redirect:'error',credentials:'omit',signal:ctrl.signal,headers:{'Content-Type':'application/json','Authorization':'Bearer '+key},body:JSON.stringify({model,...(field('provider').value==='deepseek'?{thinking:{type:'disabled'},max_tokens:200}:{}),messages:[{role:'system',content:'Твоё имя: '+field('name').value+'. '+field('personality').value+' Язык: '+field('lang').value},...(field('memory').checked?historyAI:[]),{role:'user',content:question}],stream:false})});
       if(!res.ok) throw Error('HTTP '+res.status); const data=await res.json(); reply=data.choices?.[0]?.message?.content; if(typeof reply!=='string'||!reply.trim()) throw Error('Пустой ответ API');
     }
     if(id!==generation)return; clearTimeout(timeout); apiRequest=null; field('reply').textContent=reply;if(field('memory').checked && field('provider').value!=='demo'){historyAI.push({role:'user',content:question},{role:'assistant',content:reply});historyAI=historyAI.slice(-12);}

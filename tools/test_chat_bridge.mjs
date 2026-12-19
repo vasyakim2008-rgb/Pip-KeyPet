@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+// Exercise the exact EM_JS request body with a synthetic HTTP response and WASM heap.
+// No real credential or network access.
+const c = await readFile(new URL('../ui/stt.c',import.meta.url),'utf8');
+const body = c.match(/EM_JS\(void, browser_request, [^\n]+, \{\n([\s\S]*?)\n\}\);\nEMSCRIPTEN_KEEPALIVE/);
+assert(body, 'browser bridge missing');
+const heap = new Uint8Array(4096), encoder = new TextEncoder(), decoder = new TextDecoder();
+function put(ptr,s) { heap.set(encoder.encode(s),ptr); heap[ptr+encoder.encode(s).length]=0; }
+function read(ptr) { return decoder.decode(heap.slice(ptr, heap.indexOf(0,ptr))); }
+put(0,'https://api.deepseek.com/chat/completions');
+put(100,'dummy-api-key');
+put(200,'Привет, Пип!');
+put(400,'Отвечай кратко.');
+put(500,'deepseek-flash');
+let sent = 0, answer;
+const window = {};
+const fakeFetch = async (url,options)=>{
+  sent++;
+  assert.equal(url,'https://api.deepseek.com/chat/completions');
+  assert.equal(options.headers.Authorization,'Bearer dummy-api-key');
+  assert.equal(options.headers['Content-Type'],'application/json');
+  assert.equal(options.redirect,'error');
+  const data = JSON.parse(options.body);
+  assert.equal(data.model,'deepseek-flash');
+  assert.equal(data.max_tokens,200);
+  assert.equal(data.thinking.type,'disabled');
+  assert.equal(data.stream,false);
+  assert.equal(data.messages[1].content,'Привет, Пип!');
+  return {status:200,text:async()=>JSON.stringify({choices:[{message:{content:'Привет!'}}]})};
+};
+const bridge = new Function('id','is_chat','url','key','wav','len','out','cap','system_prompt','model','max_tokens','HEAPU8','UTF8ToString','window','Module','fetch',body[1]);
+const done = new Promise((resolve,reject)=>{
+  const Module={_pip_stt_browser_complete:(id,kind,code)=>{
+    try { assert.equal(id,1); assert.equal(kind,0); assert.equal(code,200); answer=read(1000); resolve(); } catch(e){reject(e);}
+  }};
+  bridge(1,1,0,100,200,encoder.encode('Привет, Пип!').length,1000,1024,400,500,200,heap,read,window,Module,fakeFetch);
+});
+await done;
+assert.equal(sent,1);
+assert.equal(answer,'Привет!');
+console.log('DeepSeek browser request contract passed (mock HTTP)');

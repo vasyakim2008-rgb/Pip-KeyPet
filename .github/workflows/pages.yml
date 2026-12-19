@@ -23,6 +23,7 @@ jobs:
           gcc -Wall -Wextra -Werror -std=gnu11 -Iui sim/stt_test.c ui/stt.c ui/stt_protocol.c -o /tmp/pip-stt-test
           /tmp/pip-stt-test
           node tools/test_provision.mjs
+          node tools/test_chat_bridge.mjs
           python3 tools/test_provision.py
 
       - name: Build Waveshare ESP32-S3 firmware
