@@ -192,7 +192,7 @@ M._sim_init((Math.random() * 2 ** 31) >>> 0);
 /* Pip AI v0.2: browser speech bridge, no API key. */
 const aiPanel = document.createElement('section');
 aiPanel.style.cssText = 'padding:16px;margin:12px;border:1px solid #444;border-radius:12px;color:inherit';
-aiPanel.innerHTML = '<strong>Pip AI v0.5.0 / диагностика</strong><p id="ai-status" role="status">Готов</p><p id="ai-text"></p><p id="ai-diag"></p><meter id="ai-level" min="0" max="100" value="0" style="width:100%"></meter><button id="ai-start">Начать разговор</button> <button id="ai-stop">Отмена</button>';
+aiPanel.innerHTML = '<strong>Pip AI v0.6.0 / диагностика</strong><p id="ai-status" role="status">Готов</p><p id="ai-text"></p><p id="ai-diag"></p><meter id="ai-level" min="0" max="100" value="0" style="width:100%"></meter><button id="ai-start">Начать разговор</button> <button id="ai-stop">Отмена</button>';
 document.body.append(aiPanel);
 const aiStatus = aiPanel.querySelector('#ai-status'), aiText = aiPanel.querySelector('#ai-text');
 let recognition = null, generation = 0, timeout = null, apiRequest = null;
@@ -205,6 +205,7 @@ function releaseMic() {
   if (micCtx) { micCtx.close().catch(()=>{}); micCtx = null; } meter.value = 0;
 }
 async function probeMic() {
+  stopRecording(true);
   stopAI(); const id = generation; diag.textContent = 'Запрашиваю доступ…';
   timeout = setTimeout(()=>{if(id===generation) stopAI('Нет ответа на запрос микрофона');},15000);
   try {
@@ -227,6 +228,7 @@ function stopAI(message = 'Готов') {
   window.speechSynthesis?.cancel(); setAI(0); aiStatus.textContent = message;
 }
 function startAI(source = 'Кнопка') {
+  stopRecording(true);
   stopAI(); log.textContent = ''; trace(source + '; userActivation=' + (navigator.userActivation?.isActive ?? 'unknown')); aiText.textContent = '';
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { aiStatus.textContent = 'Браузер не поддерживает распознавание. Открой в Chrome.'; return; }
@@ -346,6 +348,87 @@ for(const [k] of nativePrefs)field(k).addEventListener('change',syncNativePrefs)
 syncNativePrefs();
 
 window.addEventListener('pagehide', () => stopAI());
+
+/* Local recorder for the on-screen Microphone settings page.
+   Only opened by an explicit tap; PCM goes straight into WASM RAM, never to a server. */
+let recordGeneration = 0, recordStream = null, recordCtx = null, recordNode = null, recordSource = null;
+function stopRecording(cancel = false) {
+  ++recordGeneration;
+  if (recordNode) { recordNode.onaudioprocess = null; recordNode.disconnect(); recordNode = null; }
+  if (recordSource) { recordSource.disconnect(); recordSource = null; }
+  recordStream?.getTracks().forEach(t => t.stop());
+  recordStream = null;
+  if (recordCtx) { recordCtx.close().catch(() => {}); recordCtx = null; }
+  if (cancel && M._sim_rec_active()) M._sim_rec_cancel();
+}
+async function startRecording() {
+  stopRecording(false);
+  stopAI();
+  const id = recordGeneration;
+  try {
+    const ctx = recordCtx = new AudioContext();
+    const resumed = ctx.resume().catch(() => {});
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true}
+    });
+    if (id !== recordGeneration || !M._sim_rec_active()) {
+      stream.getTracks().forEach(t => t.stop());
+      if (id === recordGeneration) stopRecording(false);
+      return;
+    }
+    recordStream = stream;
+    await resumed;
+    if (id !== recordGeneration) return;
+    if (ctx.state !== 'running') throw Error('AudioContext suspended');
+    const src = recordSource = ctx.createMediaStreamSource(stream);
+    // Matches the existing simulator's PCM playback bridge. Average over each output
+    // sample interval; the fractional state spans audio blocks (44.1/48 kHz included).
+    const node = recordNode = ctx.createScriptProcessor(1024, 1, 1);
+    const interval = ctx.sampleRate / 16000;
+    let remaining = interval, sum = 0;
+    node.onaudioprocess = e => {
+      e.outputBuffer.getChannelData(0).fill(0); // never monitor microphone through speakers
+      if (id !== recordGeneration) return;
+      if (!M._sim_rec_active()) { stopRecording(false); return; }
+      const input = e.inputBuffer.getChannelData(0);
+      const pcm = new Int16Array(M.HEAPU16.buffer, M._sim_rec_buffer(), 4096);
+      let n = 0;
+      for (let i = 0; i < input.length; i++) {
+        let span = 1;
+        const x = Math.max(-1, Math.min(1, input[i]));
+        while (span > 1e-8) {
+          const part = Math.min(span, remaining);
+          sum += x * part;
+          remaining -= part;
+          span -= part;
+          if (remaining <= 1e-8) {
+            pcm[n++] = Math.round(Math.max(-32768, Math.min(32767, sum / interval * 32768)));
+            remaining = interval;
+            sum = 0;
+            if (n === pcm.length) { M._sim_rec_feed(n); n = 0; }
+          }
+        }
+      }
+      if (n) M._sim_rec_feed(n);
+      if (!M._sim_rec_active()) stopRecording(false);
+    };
+    stream.getAudioTracks().forEach(track => track.addEventListener('ended', () => {
+      if (id === recordGeneration) { M._sim_rec_fail(); stopRecording(false); }
+    }));
+    src.connect(node);
+    node.connect(ctx.destination);
+  } catch (e) {
+    if (id === recordGeneration) { M._sim_rec_fail(); stopRecording(false); }
+  }
+}
+window.addEventListener('pip-record-control', e => {
+  if (e.detail) startRecording();
+  else stopRecording(false);
+});
+window.addEventListener('pagehide', () => { stopRecording(true); M._sim_rec_cancel(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { stopRecording(true); M._sim_rec_cancel(); }
+});
 
 
 /* ---------- the pet: a wall clock (with fast-forward) and persistence in localStorage ---------- */

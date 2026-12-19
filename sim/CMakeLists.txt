@@ -9,7 +9,7 @@ add_subdirectory(../third_party/lvgl lvgl)
 
 file(GLOB THEME_FONTS ../ui/fonts/font_*_*.c)
 set(UI ../ui/face.c ../ui/imu.c ../ui/pip.c ../ui/doodle.c ../ui/pet.c ../ui/shell.c ../ui/apps.c ../ui/voice.c ../ui/profile.c
-       ../ui/theme.c ../ui/phone.c ../ui/mic.c ../ui/maze.c ../ui/wifi_ui.c ${THEME_FONTS})
+       ../ui/theme.c ../ui/phone.c ../ui/mic.c ../ui/maze.c ../ui/wifi_ui.c ../ui/recorder.c ../ui/recorder_ui.c ${THEME_FONTS})
 
 # the owner's own extras, kept out of the public repo (private/ is gitignored): the AITU mark on the badge
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../private/aitu_mark.c)
@@ -27,6 +27,9 @@ if(EMSCRIPTEN)
 else()
     set(APP pipsim)
     add_executable(pipsim main.c fakephone.c fakewifi.c ${UI})
+    add_executable(recorder_test recorder_test.c ../ui/recorder.c)
+    target_include_directories(recorder_test PRIVATE ../ui)
+    target_link_libraries(recorder_test PRIVATE m)
     add_executable(wifi_test wifi_test.c fakewifi.c)
     target_include_directories(wifi_test PRIVATE ../ui)
     target_link_libraries(wifi_test PRIVATE lvgl m)

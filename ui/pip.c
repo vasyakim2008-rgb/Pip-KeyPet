@@ -1042,7 +1042,7 @@ static void touch_cb(lv_event_t *e)
     }
 }
 
-/* Pip AI: shared LVGL prototype. No network or audio recording yet. */
+/* Pip AI: browser speech bridge; the device opens its local recorder. */
 static lv_obj_t *ai_button, *ai_capsule, *ai_base, *ai_stem, *ai_bars[7];
 static unsigned ai_state;
 static uint32_t ai_since;
@@ -1088,7 +1088,7 @@ static void ai_click(lv_event_t *e)
     /* Browser is the session owner; only its callbacks change the state. */
     ai_browser_toggle(active);
 #else
-    ai_show(ai_state ? 0 : 1);
+    shell_open("micrec"); /* actual capture, not a simulated conversation */
 #endif
 }
 static void ai_tick(lv_timer_t *t)
@@ -1104,9 +1104,6 @@ static void ai_tick(lv_timer_t *t)
 #endif
     }
     uint32_t ms = lv_tick_elaps(ai_since);
-#ifndef __EMSCRIPTEN__
-    if (ms >= (ai_state == 2 ? 1800u : 3000u)) { ai_show((ai_state + 1) % 4); return; }
-#endif
     uint32_t color = ai_state == 1 ? 0x79E5BA : 0xA3BFFF;
     for (int i = 0; i < 7; i++) {
         int h = ai_state == 2 ? 6 : 6 + (int)(22 * fabsf(sinf(ms * .009f + i * .85f)));
@@ -1282,6 +1279,7 @@ void pip_ai_settings_close(void)
     ai_voice_label = NULL;
 #endif
 }
+static void ai_open_recorder(lv_event_t *e) { (void)e; shell_open("micrec"); }
 void pip_ai_settings_page(lv_obj_t *scr, int page)
 {
     static const char *const titles[] = {"Нейросеть", "Распознавание", "Голос", "Личность", "О Пипе"};
@@ -1312,11 +1310,12 @@ void pip_ai_settings_page(lv_obj_t *scr, int page)
     } else if (page == 1) {
         ai_option_row(AI_LANG);
         ai_option_row(AI_WAIT);
+        ai_row("Запись и прослушивание", ai_open_recorder, 0);
 #ifdef __EMSCRIPTEN__
         ai_note("Web Speech API");
         ai_row("Проверить микрофон", ai_action_click, 0);
 #else
-        ai_note("Распознавание на ESP32 в разработке.");
+        ai_note("Запись доступна. STT в разработке.");
 #endif
     } else if (page == 2) {
         ai_option_row(AI_SPEAK);
@@ -1344,7 +1343,7 @@ void pip_ai_settings_page(lv_obj_t *scr, int page)
         ai_row("Очистить память", ai_action_click, 3);
 #endif
     } else {
-        ai_note("Pip AI v0.5.0");
+        ai_note("Pip AI v0.6.0");
         ai_note("Pip-KeyPet / NovikovVisuals");
 #ifdef __EMSCRIPTEN__
         ai_note("WASM / Web Speech");

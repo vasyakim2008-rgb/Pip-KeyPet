@@ -30,6 +30,7 @@
 #include "mic.h"
 #include "voice.h"
 #include "wifi_service.h"
+#include "recorder.h"
 
 static const char *TAG = "keypet";
 
@@ -467,6 +468,7 @@ static void mic_task(void *arg)
             ui_lock();
             bool want = pip_mic_wanted() || !strcmp(shell_where(), "noise");
             ui_unlock();
+            want = want || pip_rec_wanted(); /* explicit recording also wakes a sleeping microphone */
             if (want != open) {
                 if (want) open = esp_codec_dev_open(mic, &fs) == ESP_CODEC_DEV_OK, esp_codec_dev_set_in_gain(mic, MIC_GAIN_DB);
                 else esp_codec_dev_close(mic), mic_stop(), open = false;
@@ -474,7 +476,10 @@ static void mic_task(void *arg)
             }
         }
         if (!open) { vTaskDelay(pdMS_TO_TICKS(20)); continue; }
-        if (esp_codec_dev_read(mic, buf, sizeof buf) == ESP_CODEC_DEV_OK) mic_feed(buf, AUDIO_RATE / 50, AUDIO_RATE);
+        if (esp_codec_dev_read(mic, buf, sizeof buf) == ESP_CODEC_DEV_OK) {
+            mic_feed(buf, AUDIO_RATE / 50, AUDIO_RATE);
+            pip_rec_feed(buf, AUDIO_RATE / 50, AUDIO_RATE);
+        }
         else vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
@@ -493,14 +498,15 @@ static void audio_task(void *arg)
     static int16_t buf[256];
     bool open = true;
     for (;;) {
-        if (!voice_busy()) {
+        bool recorded = pip_rec_render(buf, 256, AUDIO_RATE);
+        if (!recorded && !voice_busy()) {
             /* an open I2S keeps the chip awake: shut it while dark and silent (and the mic, sharing it, is shut) */
             if (open && !panel_want && !mic_on()) esp_codec_dev_close(spk), open = false;
             vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
         if (!open) open = true, esp_codec_dev_open(spk, &fs), esp_codec_dev_set_out_vol(spk, 70);
-        voice_render(buf, 256);
+        if (!recorded) voice_render(buf, 256);
         esp_codec_dev_write(spk, buf, sizeof buf);
     }
 }
@@ -836,6 +842,7 @@ void app_main(void)
 #endif
     ui_unlock();
     pip_wifi_init(); /* background Wi-Fi, after NVS and before LVGL input */
+    pip_rec_init(); /* capture/playback mutex before UI and audio tasks run */
     xTaskCreatePinnedToCore(lvgl_task, "lvgl", 8192, NULL, 6, NULL, 0); /* core 0; the face worker has core 1 */
 
     voice_init(AUDIO_RATE);

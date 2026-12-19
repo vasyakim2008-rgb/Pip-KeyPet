@@ -26,6 +26,7 @@
    .png saves the last frame. Prints pip's status at the end. --wav out.wav also records Pip's voice (16 kHz mono). */
 #include "fakephone.h"
 #include "mic.h"
+#include "recorder.h"
 #include "lvgl.h"
 #include "pet.h"
 #include "pip.h"
@@ -67,6 +68,7 @@ static void fake_mic(float dt)
         buf[i] = (int16_t)fmaxf(-32768, fminf(32767, x));
     }
     mic_feed(buf, n, 16000);
+    pip_rec_feed(buf, n, 16000);
 }
 static double clock_jump; /* s */
 #define START 1791633600LL /* 2026-10-10 12:00 UTC: runs are reproducible */
@@ -170,6 +172,7 @@ int main(int argc, char **argv)
     lv_init();
     lv_rand_set_seed(1);
     voice_init(16000);
+    pip_rec_init();
     static int16_t audio[16000 * 120];
     int audio_n = 0;
     lv_display_t *disp = lv_display_create(S, S);
@@ -217,7 +220,10 @@ int main(int argc, char **argv)
         clock_t c0 = clock();
         lv_timer_handler();
         int want = (int)((int64_t)t * 16000 / 1000) - audio_n; /* the voice, in step with the frames */
-        if (want > 0 && audio_n + want <= (int)(sizeof audio / 2)) voice_render(audio + audio_n, want), audio_n += want;
+        if (want > 0 && audio_n + want <= (int)(sizeof audio / 2)) {
+            if (!pip_rec_render(audio + audio_n, want, PIP_REC_RATE)) voice_render(audio + audio_n, want);
+            audio_n += want;
+        }
         busy += (double)(clock() - c0) / CLOCKS_PER_SEC;
         if (!png || f == frames) {
             to_rgb();

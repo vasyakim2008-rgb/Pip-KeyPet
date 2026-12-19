@@ -10,6 +10,7 @@
 #include "theme.h"
 #include "voice.h"
 #include "wifi_ui.h"
+#include "recorder_ui.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -2335,6 +2336,7 @@ const app_t apps[] = {
     {.id = "wifi", .name = "Wi-Fi", .icon = ICON_WIFI, .color = 0x0A84FF, .open = wifi_ui_open, .close = wifi_ui_close, .button = wifi_ui_button, .vertical = true, .awake = true, .group = "settings"},
     {.id = "ai", .name = "Нейросеть", .icon = ICON_PIP, .open = settings_ai, .close = pip_ai_settings_close, .button = pip_ai_settings_button, .vertical = true, .awake = true, .group = "settings"},
     {.id = "stt", .name = "Распознавание", .icon = ICON_NOISE, .open = settings_stt, .close = pip_ai_settings_close, .button = pip_ai_settings_button, .vertical = true, .awake = true, .group = "settings"},
+    {.id = "micrec", .name = "Микрофон", .icon = ICON_NOISE, .color = 0x79E5BA, .open = recorder_ui_open, .close = recorder_ui_close, .button = recorder_ui_button, .vertical = true, .awake = true, .group = "settings"},
     {.id = "voice", .name = "Голос", .icon = ICON_MUSIC, .open = settings_voice, .close = pip_ai_settings_close, .button = pip_ai_settings_button, .vertical = true, .awake = true, .group = "settings"},
     {.id = "personality", .name = "Личность", .icon = ICON_PIP, .open = settings_person, .close = pip_ai_settings_close, .button = pip_ai_settings_button, .vertical = true, .awake = true, .group = "settings"},
     {.id = "about", .name = "О Пипе", .icon = ICON_SETTINGS, .open = settings_about, .close = pip_ai_settings_close, .button = pip_ai_settings_button, .vertical = true, .awake = true, .group = "settings"},
@@ -2352,6 +2354,6 @@ const app_t apps[] = {
      .group = "games"},
 };
 const int app_total = sizeof apps / sizeof apps[0];
-const int app_count = app_total - 14; /* eight settings children and six games */
+const int app_count = app_total - 15; /* nine settings children and six games */
 
 void apps_init(void) { lv_timer_create(timer_watch, 250, NULL); }

@@ -5,6 +5,7 @@
 #include "shell.h"
 #include "theme.h"
 #include "voice.h"
+#include "recorder.h"
 #include <emscripten.h>
 #include <stdio.h>
 #include <string.h>
@@ -35,6 +36,7 @@ EMSCRIPTEN_KEEPALIVE void sim_init(unsigned seed)
     lv_indev_t *indev = pointer_indev = lv_indev_create();
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, read_cb);
+    pip_rec_init();
     shell_create();
     fake_phone_init();
     shell_battery(82, false); /* a pretend battery */
@@ -71,9 +73,27 @@ EMSCRIPTEN_KEEPALIVE int sim_pet_save(void)
 }
 EMSCRIPTEN_KEEPALIVE int sim_pet_restore(int n) { return pip_pet_restore(pet_buf, (size_t)n); }
 /* audio: the page's AudioContext pulls Pip's voice at its own sample rate */
-static int16_t audio_buf[8192];
-EMSCRIPTEN_KEEPALIVE void sim_voice_init(int rate) { voice_init(rate); }
-EMSCRIPTEN_KEEPALIVE int16_t *sim_audio(int n) { voice_render(audio_buf, n > 8192 ? 8192 : n); return audio_buf; }
+static int16_t audio_buf[8192], rec_input[4096];
+static unsigned audio_rate = 16000;
+EMSCRIPTEN_KEEPALIVE void sim_voice_init(int rate) { audio_rate = rate > 0 ? (unsigned)rate : 16000; voice_init(rate); }
+EMSCRIPTEN_KEEPALIVE int16_t *sim_audio(int n)
+{
+    if (n < 0) n = 0;
+    if (n > 8192) n = 8192;
+    if (!pip_rec_render(audio_buf, (size_t)n, audio_rate)) voice_render(audio_buf, n);
+    return audio_buf;
+}
+EMSCRIPTEN_KEEPALIVE int16_t *sim_rec_buffer(void) { return rec_input; }
+EMSCRIPTEN_KEEPALIVE void sim_rec_feed(int n)
+{
+    if (n > 0 && n <= 4096) {
+        pip_rec_feed(rec_input, (size_t)n, PIP_REC_RATE);
+        memset(rec_input, 0, (size_t)n * sizeof(int16_t));
+    }
+}
+EMSCRIPTEN_KEEPALIVE void sim_rec_fail(void) { pip_rec_input_failed(); }
+EMSCRIPTEN_KEEPALIVE void sim_rec_cancel(void) { pip_rec_cancel(); }
+EMSCRIPTEN_KEEPALIVE int sim_rec_active(void) { return pip_rec_wanted(); }
 EMSCRIPTEN_KEEPALIVE void sim_say(int sound) { voice_say(sound); }
 EMSCRIPTEN_KEEPALIVE int sim_voice_count(void) { return VOICE_COUNT; }
 EMSCRIPTEN_KEEPALIVE const char *sim_voice_name(int i) { return voice_name(i); }
