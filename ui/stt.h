@@ -33,3 +33,18 @@ bool pip_chat_set_key(const char *key);
 void pip_chat_snapshot(pip_chat_snapshot_t *out);
 bool pip_chat_start(void); /* send only the already recognized text */
 void pip_chat_cancel(void);
+
+typedef enum { PIP_TTS_IDLE, PIP_TTS_LOADING, PIP_TTS_PLAYING, PIP_TTS_READY, PIP_TTS_ERROR } pip_tts_state_t;
+typedef struct {
+    pip_tts_state_t state;
+    pip_stt_error_t error;
+    int http_code;
+    unsigned duration_ms, elapsed_ms;
+} pip_tts_snapshot_t;
+/* Deepgram reply audio; same STT key. Playback is cached in RAM. */
+bool pip_tts_start(unsigned volume);
+bool pip_tts_preview(unsigned volume);
+bool pip_tts_replay(unsigned volume);
+void pip_tts_stop(void);
+void pip_tts_snapshot(pip_tts_snapshot_t *out);
+bool pip_tts_render(int16_t *out, size_t count, unsigned rate);

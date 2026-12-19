@@ -72,6 +72,8 @@ void pip_key(char k);
 
 
 /* Shared LVGL assistant settings pages, opened by the original app shell. */
+bool pip_ai_speak_enabled(void);
+unsigned pip_ai_voice_volume(void);
 void pip_ai_settings_page(lv_obj_t *scr, int page);
 void pip_ai_settings_close(void);
 bool pip_ai_settings_button(int id);

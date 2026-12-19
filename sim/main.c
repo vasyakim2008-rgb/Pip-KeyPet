@@ -27,6 +27,7 @@
 #include "fakephone.h"
 #include "mic.h"
 #include "recorder.h"
+#include "stt.h"
 #include "lvgl.h"
 #include "pet.h"
 #include "pip.h"
@@ -221,7 +222,7 @@ int main(int argc, char **argv)
         lv_timer_handler();
         int want = (int)((int64_t)t * 16000 / 1000) - audio_n; /* the voice, in step with the frames */
         if (want > 0 && audio_n + want <= (int)(sizeof audio / 2)) {
-            if (!pip_rec_render(audio + audio_n, want, PIP_REC_RATE)) voice_render(audio + audio_n, want);
+            if (!pip_rec_render(audio + audio_n, want, PIP_REC_RATE) && !pip_tts_render(audio + audio_n, want, PIP_REC_RATE)) voice_render(audio + audio_n, want);
             audio_n += want;
         }
         busy += (double)(clock() - c0) / CLOCKS_PER_SEC;

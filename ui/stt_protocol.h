@@ -21,3 +21,11 @@ bool pip_key_decode(char out[PIP_STT_KEY_MAX + 1], const uint8_t in[PIP_KEY_RECO
 bool pip_stt_key_valid(const char *key);
 bool pip_stt_wav_header(uint8_t out[PIP_STT_WAV_HEADER], size_t samples);
 void pip_stt_text_copy(char *out, size_t capacity, const char *text);
+
+#define PIP_TTS_VOICE "flux-maxim-ru"
+#define PIP_TTS_URL "https://api.deepgram.com/v2/speak?model=" PIP_TTS_VOICE "&encoding=linear16&container=wav&sample_rate=16000"
+#define PIP_TTS_RATE 16000u
+#define PIP_TTS_MAX_SECONDS 45u
+#define PIP_TTS_CAP (PIP_TTS_RATE * PIP_TTS_MAX_SECONDS * 2u + 4096u)
+/* Verify PCM16 mono WAV, never play error JSON or unsupported audio. */
+bool pip_tts_wav_parse(const uint8_t *wav, size_t length, size_t *offset, size_t *samples);

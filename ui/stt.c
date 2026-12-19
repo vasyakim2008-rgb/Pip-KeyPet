@@ -27,17 +27,25 @@ typedef struct {
     unsigned id;
     uint8_t *wav;
     size_t length, capacity;
-    bool chat;
+    bool chat, tts;
     char key[PIP_STT_KEY_MAX + 1];
 } stt_job_t;
 
 static pip_stt_snapshot_t s;
 static pip_chat_snapshot_t chat;
+static pip_tts_snapshot_t speech;
+static uint8_t *speech_wav;
+static size_t speech_length, speech_offset, speech_samples;
+static double speech_pos;
+static unsigned speech_volume = 100;
+#ifdef __EMSCRIPTEN__
+static uint8_t *browser_tts_pending;
+#endif
 static char token[PIP_STT_KEY_MAX + 1], chat_token[PIP_STT_KEY_MAX + 1];
 static unsigned generation;
 #if defined(ESP_PLATFORM) || defined(__EMSCRIPTEN__)
 static unsigned active_id;
-static bool active_chat;
+static bool active_chat, active_tts;
 #endif
 
 static void wipe(void *ptr, size_t bytes);
@@ -108,8 +116,62 @@ static void clear_result(void)
     s.http_code = 0;
     wipe(s.transcript, sizeof s.transcript);
 }
+static void clear_speech(void)
+{
+    if (speech_wav) { wipe(speech_wav, speech_length); free(speech_wav); }
+    speech_wav = NULL;
+    speech_length = speech_offset = speech_samples = 0;
+    speech_pos = 0;
+    speech = (pip_tts_snapshot_t){0};
+}
+static void fail_speech(pip_stt_error_t error, int code)
+{
+    clear_speech();
+    speech.state = PIP_TTS_ERROR;
+    speech.error = error;
+    speech.http_code = code;
+}
+void pip_tts_snapshot(pip_tts_snapshot_t *out)
+{
+    if (!out) return;
+    if (!lock()) { *out = (pip_tts_snapshot_t){.state=PIP_TTS_ERROR,.error=PIP_STT_ERR_MEMORY}; return; }
+    *out = speech;
+    unlock();
+}
+bool pip_tts_replay(unsigned volume)
+{
+    if (!lock()) return false;
+    bool ok = speech.state == PIP_TTS_READY && speech_wav && speech_samples && !s.busy;
+    if (ok) { speech_pos = 0; speech.elapsed_ms = 0; speech_volume = volume > 100 ? 100 : volume; speech.state = PIP_TTS_PLAYING; }
+    unlock();
+    return ok;
+}
+static int16_t speech_sample(size_t i)
+{
+    const uint8_t *p = speech_wav + speech_offset + i*2;
+    return (int16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+bool pip_tts_render(int16_t *out, size_t count, unsigned rate)
+{
+    if (!out || !count || !rate || !lock()) return false;
+    if (speech.state != PIP_TTS_PLAYING || !speech_wav) { unlock(); return false; }
+    double step = (double)PIP_TTS_RATE / rate;
+    for (size_t i = 0; i < count; ++i) {
+        if (speech_pos >= speech_samples) { out[i] = 0; continue; }
+        size_t p = (size_t)speech_pos;
+        double a = speech_pos - p;
+        int16_t next = p+1 < speech_samples ? speech_sample(p+1) : speech_sample(p);
+        out[i] = (int16_t)((speech_sample(p)*(1.0-a) + next*a) * ((double)speech_volume / 100));
+        speech_pos += step;
+    }
+    if (speech_pos >= speech_samples) { speech.state = PIP_TTS_READY; speech_pos = 0; speech.elapsed_ms = speech.duration_ms; }
+    else speech.elapsed_ms = (unsigned)(speech_pos*1000/PIP_TTS_RATE);
+    unlock();
+    return true;
+}
 static void clear_chat(void)
 {
+    clear_speech();
     chat.state = PIP_STT_IDLE;
     chat.error = PIP_STT_ERR_NONE;
     chat.http_code = 0;
@@ -187,12 +249,33 @@ static pip_stt_error_t http_error(int code)
     if (code == 402 || code == 429) return PIP_STT_ERR_LIMIT;
     return PIP_STT_ERR_SERVICE;
 }
+static void complete_speech(unsigned id, pip_stt_error_t error, int code, uint8_t *wav, size_t length)
+{
+    size_t offset = 0, samples = 0;
+    if (error == PIP_STT_ERR_NONE && !pip_tts_wav_parse(wav, length, &offset, &samples)) error = PIP_STT_ERR_REPLY;
+    if (lock()) {
+        if (id == active_id) {
+            s.busy = false;
+            if (id == generation && active_tts) {
+                if (error == PIP_STT_ERR_NONE) {
+                    clear_speech();
+                    speech_wav = wav; wav = NULL;
+                    speech_length = length; speech_offset = offset; speech_samples = samples;
+                    speech.duration_ms = (unsigned)(samples*1000/PIP_TTS_RATE);
+                    speech.state = PIP_TTS_PLAYING;
+                } else fail_speech(error, code);
+            }
+        }
+        unlock();
+    }
+    if (wav) { wipe(wav, length); free(wav); }
+}
 static void complete(unsigned id, pip_stt_error_t error, int code, const char *text)
 {
     if (!lock()) return;
     if (id == active_id) {
         s.busy = false;
-        if (id == generation && active_chat) {
+        if (id == generation && active_chat && !active_tts) {
             clear_chat();
             chat.http_code = code;
             if (error == PIP_STT_ERR_NONE && text && text[0]) {
@@ -202,7 +285,7 @@ static void complete(unsigned id, pip_stt_error_t error, int code, const char *t
                 chat.state = PIP_STT_ERROR;
                 chat.error = error == PIP_STT_ERR_NONE ? PIP_STT_ERR_EMPTY : error;
             }
-        } else if (id == generation) {
+        } else if (id == generation && !active_tts) {
             clear_result();
             s.http_code = code;
             if (error == PIP_STT_ERR_NONE && text && text[0]) {
@@ -219,16 +302,16 @@ static void complete(unsigned id, pip_stt_error_t error, int code, const char *t
 #endif
 
 #ifdef ESP_PLATFORM
-typedef struct { char *data; size_t len; bool overflow; } response_t;
+typedef struct { char *data; size_t len, cap; bool overflow, binary; } response_t;
 static esp_err_t on_http(esp_http_client_event_t *event)
 {
     if (event->event_id != HTTP_EVENT_ON_DATA || event->data_len <= 0) return ESP_OK;
     response_t *r = event->user_data;
     size_t n = (size_t)event->data_len;
-    if (r->overflow || n > RESPONSE_CAP - 1 - r->len) { r->overflow = true; return ESP_OK; }
+    if (r->overflow || n > r->cap - (r->binary ? 0u : 1u) - r->len) { r->overflow = true; return ESP_OK; }
     memcpy(r->data + r->len, event->data, n);
     r->len += n;
-    r->data[r->len] = 0;
+    if (!r->binary) r->data[r->len] = 0;
     return ESP_OK;
 }
 static bool clock_ready(void)
@@ -268,6 +351,13 @@ done:
     cJSON_Delete(root);
     return body;
 }
+static char *speech_body(const char *text)
+{
+    cJSON *root = cJSON_CreateObject();
+    char *result = root && cJSON_AddStringToObject(root, "text", text) ? cJSON_PrintUnformatted(root) : NULL;
+    if (root) cJSON_Delete(root);
+    return result;
+}
 static void worker(void *arg)
 {
     stt_job_t *j = arg;
@@ -286,12 +376,17 @@ static void worker(void *arg)
         unlock();
         if (cancelled) goto done;
     }
-    r.data = large_alloc(RESPONSE_CAP);
+    r.binary = j->tts;
+    r.cap = j->tts ? PIP_TTS_CAP : RESPONSE_CAP;
+    r.data = large_alloc(r.cap);
     if (!r.data) { error = PIP_STT_ERR_MEMORY; goto done; }
     r.data[0] = 0;
-    if (j->chat && !(body = chat_body((const char *)j->wav))) { error = PIP_STT_ERR_MEMORY; goto done; }
+    if (j->chat || j->tts) {
+        body = j->tts ? speech_body((const char *)j->wav) : chat_body((const char *)j->wav);
+        if (!body) { error = PIP_STT_ERR_MEMORY; goto done; }
+    }
     esp_http_client_config_t config = {
-        .url = j->chat ? PIP_CHAT_URL : PIP_STT_URL, .method = HTTP_METHOD_POST, .timeout_ms = j->chat ? 30000 : 20000,
+        .url = j->tts ? PIP_TTS_URL : j->chat ? PIP_CHAT_URL : PIP_STT_URL, .method = HTTP_METHOD_POST, .timeout_ms = (j->chat || j->tts) ? 30000 : 20000,
         .crt_bundle_attach = esp_crt_bundle_attach, .disable_auto_redirect = true,
         .buffer_size = 4096, .buffer_size_tx = 4096, .event_handler = on_http, .user_data = &r
     };
@@ -299,15 +394,16 @@ static void worker(void *arg)
     if (!client) { error = PIP_STT_ERR_MEMORY; goto done; }
     snprintf(auth, sizeof auth, "%s %s", j->chat ? "Bearer" : "Token", j->key);
     if (esp_http_client_set_header(client, "Authorization", auth) != ESP_OK ||
-        esp_http_client_set_header(client, "Content-Type", j->chat ? "application/json" : "audio/wav") != ESP_OK ||
-        esp_http_client_set_header(client, "Accept", "application/json") != ESP_OK ||
-        esp_http_client_set_post_field(client, j->chat ? body : (const char *)j->wav, j->chat ? (int)strlen(body) : (int)j->length) != ESP_OK) {
+        esp_http_client_set_header(client, "Content-Type", (j->chat || j->tts) ? "application/json" : "audio/wav") != ESP_OK ||
+        esp_http_client_set_header(client, "Accept", j->tts ? "audio/wav" : "application/json") != ESP_OK ||
+        esp_http_client_set_post_field(client, (j->chat || j->tts) ? body : (const char *)j->wav, (j->chat || j->tts) ? (int)strlen(body) : (int)j->length) != ESP_OK) {
         error = PIP_STT_ERR_NETWORK; goto done;
     }
     if (esp_http_client_perform(client) != ESP_OK) { error = PIP_STT_ERR_NETWORK; goto done; }
     code = esp_http_client_get_status_code(client);
     if (code != 200) { error = http_error(code); goto done; }
     if (r.overflow || !r.len) { error = PIP_STT_ERR_REPLY; goto done; }
+    if (j->tts) goto done;
     json = cJSON_ParseWithLength(r.data, r.len + 1);
     if (!json) { error = PIP_STT_ERR_REPLY; goto done; }
     cJSON *transcript;
@@ -325,13 +421,15 @@ static void worker(void *arg)
     else error = PIP_STT_ERR_REPLY;
 done:
     unsigned id = j->id;
+    bool tts_job = j->tts;
     if (client) esp_http_client_cleanup(client);
     if (json) cJSON_Delete(json);
     if (body) { wipe(body, strlen(body)); cJSON_free(body); }
-    if (r.data) { wipe(r.data, RESPONSE_CAP); free(r.data); }
+    if (r.data && !tts_job) { wipe(r.data, r.len); free(r.data); }
     wipe(auth, sizeof auth);
     delete_job(j);
-    complete(id, error, code, text);
+    if (tts_job) complete_speech(id, error, code, (uint8_t *)r.data, r.len);
+    else complete(id, error, code, text);
     wipe(text, sizeof text);
     vTaskDelete(NULL);
 }
@@ -380,6 +478,56 @@ EM_JS(void, browser_request, (unsigned id, int is_chat, const char *url, const c
         }
     })();
 });
+/* Bounded binary download into a C-owned buffer. On cancellation, controller identity
+   is checked before every write, so an old fetch cannot access a freed WASM buffer. */
+EM_JS(void, browser_tts_request, (unsigned id, const char *url, const char *key, const char *text, uint8_t *out, int cap), {
+    const endpoint = UTF8ToString(url), secret = UTF8ToString(key), payload = JSON.stringify({text:UTF8ToString(text)});
+    const controller = new AbortController();
+    window.pipSTTController = controller;
+    const timer = setTimeout(() => controller.abort(), 35000);
+    const finish = (kind, code, len) => {
+        if (window.pipSTTController !== controller) return;
+        Module._pip_tts_browser_complete(id, kind, code, len);
+    };
+    (async () => {
+        let n = 0;
+        try {
+            const res = await fetch(endpoint, {method:"POST", redirect:"error", credentials:"omit",
+                signal:controller.signal, headers:{"Authorization":"Token " + secret,
+                    "Content-Type":"application/json","Accept":"audio/wav"}, body:payload});
+            if (res.status !== 200) { finish(3,res.status,0); return; }
+            const declared = Number(res.headers.get("content-length") || 0);
+            if (declared > cap || !res.body) { finish(2,200,0); return; }
+            const reader = res.body.getReader();
+            while (true) {
+                const part = await reader.read();
+                if (window.pipSTTController !== controller) { await reader.cancel().catch(()=>{}); return; }
+                if (part.done) break;
+                if (part.value.length > cap-n) { await reader.cancel().catch(()=>{}); finish(2,200,n); return; }
+                HEAPU8.set(part.value,out+n);
+                n += part.value.length;
+            }
+            finish(0,200,n);
+        } catch { finish(1,0,n); }
+        finally {
+            clearTimeout(timer);
+            if (window.pipSTTController === controller) window.pipSTTController = null;
+        }
+    })();
+});
+EMSCRIPTEN_KEEPALIVE void pip_tts_browser_complete(unsigned id, int kind, int code, int len)
+{
+    if (!active_tts || id != active_id || !browser_tts_pending) return;
+    uint8_t *wav = browser_tts_pending;
+    browser_tts_pending = NULL;
+    pip_stt_error_t error = kind == 3 ? http_error(code) : kind == 2 ? PIP_STT_ERR_REPLY : kind == 1 ? PIP_STT_ERR_NETWORK : PIP_STT_ERR_NONE;
+    size_t count = len >= 0 && len <= (int)PIP_TTS_CAP ? (size_t)len : 0;
+    complete_speech(id, error, code, wav, count);
+}
+static void browser_discard_tts(void)
+{
+    if (browser_tts_pending) { wipe(browser_tts_pending, PIP_TTS_CAP); free(browser_tts_pending); browser_tts_pending = NULL; }
+}
 EMSCRIPTEN_KEEPALIVE void pip_stt_browser_complete(unsigned id, int kind, int code)
 {
     pip_stt_error_t error = kind == 3 ? http_error(code) : kind == 2 ? PIP_STT_ERR_REPLY : kind == 1 ? PIP_STT_ERR_NETWORK : PIP_STT_ERR_NONE;
@@ -396,6 +544,7 @@ void pip_stt_cancel(void)
     clear_chat();
 #ifdef __EMSCRIPTEN__
     browser_abort();
+    browser_discard_tts();
     s.busy = false;
 #endif
     unlock();
@@ -430,7 +579,7 @@ bool pip_stt_start(void)
     j->length = PIP_STT_WAV_HEADER + n * 2;
     strcpy(j->key, token);
     j->id = active_id = ++generation;
-    active_chat = false;
+    active_chat = active_tts = false;
     clear_result();
     clear_chat();
     s.busy = true;
@@ -453,10 +602,11 @@ void pip_chat_cancel(void)
 {
     if (!lock()) return;
 #if defined(ESP_PLATFORM) || defined(__EMSCRIPTEN__)
-    if (s.busy && active_chat) {
+    if (s.busy && (active_chat || active_tts)) {
         generation++;
 #ifdef __EMSCRIPTEN__
         browser_abort();
+        browser_discard_tts();
         s.busy = false;
 #endif
     }
@@ -491,6 +641,7 @@ bool pip_chat_start(void)
     strcpy(j->key, chat_token);
     j->id = active_id = ++generation;
     active_chat = true;
+    active_tts = false;
     clear_chat();
     s.busy = true;
     chat.state = PIP_STT_RUNNING;
@@ -508,3 +659,71 @@ bool pip_chat_start(void)
     return true;
 #endif
 }
+
+void pip_tts_stop(void)
+{
+    if (!lock()) return;
+    if (speech.state == PIP_TTS_PLAYING) { speech_pos = 0; speech.elapsed_ms = 0; speech.state = PIP_TTS_READY; }
+#if defined(ESP_PLATFORM) || defined(__EMSCRIPTEN__)
+    if (s.busy && active_tts) {
+        generation++;
+#ifdef __EMSCRIPTEN__
+        browser_abort();
+        browser_discard_tts();
+        s.busy = false;
+#endif
+        clear_speech();
+    }
+#endif
+    unlock();
+}
+static bool start_speech(const char *preview, unsigned volume)
+{
+    if (!lock()) return false;
+    if (s.busy) { unlock(); return false; }
+    if (!s.key_set) { fail_speech(PIP_STT_ERR_KEY, 0); unlock(); return false; }
+#if !defined(ESP_PLATFORM) && !defined(__EMSCRIPTEN__)
+    (void)volume; (void)preview;
+    fail_speech(PIP_STT_ERR_UNAVAILABLE, 0); unlock(); return false;
+#else
+    if (!preview && (chat.state != PIP_STT_DONE || !chat.reply[0])) { fail_speech(PIP_STT_ERR_EMPTY, 0); unlock(); return false; }
+#ifdef ESP_PLATFORM
+    pip_wifi_snapshot_t wifi;
+    pip_wifi_snapshot(&wifi);
+    if (wifi.state != PIP_WIFI_CONNECTED) { fail_speech(PIP_STT_ERR_WIFI, 0); unlock(); return false; }
+#endif
+    stt_job_t *j = calloc(1, sizeof *j);
+    if (!j) { fail_speech(PIP_STT_ERR_MEMORY, 0); unlock(); return false; }
+    j->tts = true;
+    const char *input = preview ? preview : chat.reply;
+    j->length = strlen(input);
+    j->capacity = j->length + 1;
+    j->wav = large_alloc(j->capacity);
+    if (!j->wav) { delete_job(j); fail_speech(PIP_STT_ERR_MEMORY, 0); unlock(); return false; }
+    memcpy(j->wav, input, j->capacity);
+    strcpy(j->key, token); /* use the independent Deepgram key, never DeepSeek */
+    clear_speech();
+    speech_volume = volume > 100 ? 100 : volume;
+    j->id = active_id = ++generation;
+    active_tts = true; active_chat = false;
+    s.busy = true;
+    speech.state = PIP_TTS_LOADING;
+#ifdef ESP_PLATFORM
+    if (xTaskCreate(worker, "piptts", 8192, j, 4, NULL) != pdPASS) {
+        delete_job(j); s.busy = false; fail_speech(PIP_STT_ERR_MEMORY, 0); unlock(); return false;
+    }
+    unlock();
+#else
+    browser_tts_pending = large_alloc(PIP_TTS_CAP);
+    if (!browser_tts_pending) {
+        delete_job(j); s.busy = false; fail_speech(PIP_STT_ERR_MEMORY, 0); unlock(); return false;
+    }
+    unlock();
+    browser_tts_request(j->id, PIP_TTS_URL, j->key, (const char *)j->wav, browser_tts_pending, PIP_TTS_CAP);
+    delete_job(j);
+#endif
+    return true;
+#endif
+}
+bool pip_tts_start(unsigned volume) { return start_speech(NULL, volume); }
+bool pip_tts_preview(unsigned volume) { return start_speech("Привет! Я Пип. Рад тебя слышать!", volume); }

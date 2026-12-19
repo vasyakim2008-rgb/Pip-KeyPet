@@ -66,6 +66,24 @@ int main(void)
     assert(pip_stt_set_key("dummy-stt-key"));
     assert(pip_chat_set_key("")); pip_chat_snapshot(&llm); assert(!llm.key_set);
     pip_stt_snapshot(&st); assert(st.key_set);
-    puts("STT and DeepSeek credential contracts passed");
+    /* Realistic RIFF PCM16 data, including Deepgram's streamed WAV placeholder. */
+    uint8_t speech[52] = {0};
+    assert(pip_stt_wav_header(speech, 4));
+    size_t off=0, samples=0;
+    assert(pip_tts_wav_parse(speech, sizeof speech, &off, &samples));
+    assert(off==44 && samples==4);
+    speech[4]=0x24; speech[5]=0; speech[6]=0xff; speech[7]=0x7f;
+    speech[40]=0; speech[41]=0; speech[42]=0xff; speech[43]=0x7f;
+    assert(pip_tts_wav_parse(speech, sizeof speech, &off, &samples) && samples==4);
+    assert(!pip_tts_wav_parse(speech, sizeof speech-1, &off, &samples));
+    speech[22]=2; assert(!pip_tts_wav_parse(speech, sizeof speech, &off, &samples)); speech[22]=1;
+    speech[24]=0; assert(!pip_tts_wav_parse(speech, sizeof speech, &off, &samples));
+    assert(!pip_tts_wav_parse((const uint8_t*)"{not audio}", 11, &off, &samples));
+    pip_tts_snapshot_t tts;
+    assert(!pip_tts_preview(100)); pip_tts_snapshot(&tts); assert(tts.error==PIP_STT_ERR_UNAVAILABLE);
+    assert(pip_stt_set_key("")); assert(!pip_tts_start(100)); pip_tts_snapshot(&tts); assert(tts.error==PIP_STT_ERR_KEY);
+    assert(!pip_tts_replay(100));
+    int16_t silent[8] = {0}; assert(!pip_tts_render(silent,8,16000));
+    puts("STT, DeepSeek and TTS WAV contracts passed");
 }
 

@@ -192,7 +192,7 @@ M._sim_init((Math.random() * 2 ** 31) >>> 0);
 /* Pip AI v0.2: browser speech bridge, no API key. */
 const aiPanel = document.createElement('section');
 aiPanel.style.cssText = 'padding:16px;margin:12px;border:1px solid #444;border-radius:12px;color:inherit';
-aiPanel.innerHTML = '<strong>Pip AI v0.8.0 / диагностика</strong><p id="ai-status" role="status">Готов</p><p id="ai-text"></p><p id="ai-diag"></p><meter id="ai-level" min="0" max="100" value="0" style="width:100%"></meter><button id="ai-start">Начать разговор</button> <button id="ai-stop">Отмена</button>';
+aiPanel.innerHTML = '<strong>Pip AI v0.9.0 / диагностика</strong><p id="ai-status" role="status">Готов</p><p id="ai-text"></p><p id="ai-diag"></p><meter id="ai-level" min="0" max="100" value="0" style="width:100%"></meter><button id="ai-start">Начать разговор</button> <button id="ai-stop">Отмена</button>';
 document.body.append(aiPanel);
 const aiStatus = aiPanel.querySelector('#ai-status'), aiText = aiPanel.querySelector('#ai-text');
 let recognition = null, generation = 0, timeout = null, apiRequest = null;
@@ -286,7 +286,7 @@ apiBox.innerHTML=`<details hidden><summary>Внутренние параметр
 aiPanel.append(apiBox);
 const sttBox = document.createElement('details');
 sttBox.style.cssText = 'margin-top:16px';
-sttBox.innerHTML = '<summary>Deepgram — распознавание записи</summary><p>Ключ только до перезагрузки. Введи тестовый ключ и открой «Настройки → Микрофон» на Пипе.</p><input type="password" autocomplete="off" placeholder="API-ключ Deepgram" maxlength="128" style="width:100%"><button>Сохранить / удалить пустым</button><p role="status"></p>';
+sttBox.innerHTML = '<summary>Deepgram — распознавание и голос Максима</summary><p>Ключ только до перезагрузки. Введи тестовый ключ и открой «Настройки → Микрофон» на Пипе.</p><input type="password" autocomplete="off" placeholder="API-ключ Deepgram" maxlength="128" style="width:100%"><button>Сохранить / удалить пустым</button><p role="status"></p>';
 aiPanel.append(sttBox);
 sttBox.querySelector('button').onclick = () => {
   const input = sttBox.querySelector('input'), status = sttBox.querySelector('[role=status]');

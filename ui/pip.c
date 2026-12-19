@@ -1,4 +1,5 @@
 #include "pip.h"
+#include "stt.h"
 #include "shell.h"
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -1118,6 +1119,8 @@ static void ai_tick(lv_timer_t *t)
 enum { AI_PROVIDER, AI_LANG, AI_RATE, AI_PITCH, AI_SPEAK, AI_MEMORY, AI_WAIT, AI_VOLUME, AI_N };
 static lv_obj_t *ai_setting_labels[AI_N];
 static int ai_values[AI_N] = {0,0,1,1,1,1,0,3};
+bool pip_ai_speak_enabled(void) { return ai_values[AI_SPEAK] != 0; }
+unsigned pip_ai_voice_volume(void) { return (unsigned)(ai_values[AI_VOLUME]+1)*25u; }
 static const char *const ai_options[AI_N][5] = {
     {"Demo", "DeepSeek", "OpenAI", "Gemini", "Custom"},
     {"RU", "EN"}, {"0.8x", "1.0x", "1.2x"},
@@ -1128,7 +1131,9 @@ static const char *const ai_names[AI_N] = {
     "Модель", "Язык", "Скорость", "Высота", "Озвучка", "Память", "Ожидание", "Громкость"
 };
 static const int ai_counts[AI_N] = {5,2,3,3,2,2,3,4};
-static lv_obj_t *ai_settings_scr, *ai_list;
+static lv_obj_t *ai_settings_scr, *ai_list, *tts_preview_status;
+static lv_timer_t *tts_preview_timer;
+static bool tts_preview_started;
 #ifdef __EMSCRIPTEN__
 static lv_obj_t *ai_voice_label;
 #endif
@@ -1173,6 +1178,30 @@ static lv_obj_t *ai_row(const char *text, lv_event_cb_t cb, int arg)
     if (cb) lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, (void *)(intptr_t)arg);
     else lv_obj_remove_flag(b, LV_OBJ_FLAG_CLICKABLE);
     return l;
+}
+static void preview_tick(lv_timer_t *timer)
+{
+    (void)timer;
+    if (!tts_preview_status || !tts_preview_started) return;
+    pip_tts_snapshot_t t;
+    pip_tts_snapshot(&t);
+    const char *msg = t.state == PIP_TTS_LOADING ? "Синтезирую…" :
+        t.state == PIP_TTS_PLAYING ? "Озвучиваю…" :
+        t.state == PIP_TTS_READY ? "Послушать снова" :
+        t.state == PIP_TTS_ERROR ? (t.error == PIP_STT_ERR_KEY ? "Нужен ключ Deepgram" :
+            t.error == PIP_STT_ERR_LIMIT ? "Лимит или баланс Deepgram" : "Ошибка озвучки · повторить") :
+        "Проверить Максима";
+    if (strcmp(lv_label_get_text(tts_preview_status), msg)) lv_label_set_text(tts_preview_status, msg);
+}
+static void preview_click(lv_event_t *e)
+{
+    (void)e;
+    pip_tts_snapshot_t t;
+    pip_tts_snapshot(&t);
+    if (tts_preview_started && (t.state == PIP_TTS_LOADING || t.state == PIP_TTS_PLAYING)) pip_tts_stop();
+    else if (tts_preview_started && t.state == PIP_TTS_READY) pip_tts_replay(pip_ai_voice_volume());
+    else { tts_preview_started = true; pip_tts_preview(pip_ai_voice_volume()); }
+    preview_tick(NULL);
 }
 static void ai_option_row(int i)
 {
@@ -1269,6 +1298,13 @@ bool pip_ai_settings_button(int id)
 }
 void pip_ai_settings_close(void)
 {
+    if (tts_preview_timer) {
+        lv_timer_delete(tts_preview_timer);
+        tts_preview_timer = NULL;
+        pip_tts_stop();
+    }
+    tts_preview_status = NULL;
+    tts_preview_started = false;
     for (int i = 0; i < AI_N; i++) ai_setting_labels[i] = NULL;
 #if defined(__EMSCRIPTEN__) && LV_USE_KEYBOARD && LV_USE_TEXTAREA
     if (ai_input) lv_textarea_set_text(ai_input, "");
@@ -1319,10 +1355,14 @@ void pip_ai_settings_page(lv_obj_t *scr, int page)
 #endif
     } else if (page == 2) {
         ai_option_row(AI_SPEAK);
+        ai_option_row(AI_VOLUME);
+        ai_note("Голос Пипа: Максим · Deepgram");
+        tts_preview_status = ai_row("Проверить Максима", preview_click, 0);
+        tts_preview_timer = lv_timer_create(preview_tick, 150, NULL);
+#ifdef __EMSCRIPTEN__
+        ai_note("Системный голос браузера:");
         ai_option_row(AI_RATE);
         ai_option_row(AI_PITCH);
-        ai_option_row(AI_VOLUME);
-#ifdef __EMSCRIPTEN__
         char voice_name[160] = {0};
         ai_text_read(5, voice_name, sizeof voice_name);
         ai_voice_label = ai_row(voice_name, ai_action_click, 1);
@@ -1330,8 +1370,6 @@ void pip_ai_settings_page(lv_obj_t *scr, int page)
         lv_label_set_long_mode(ai_voice_label, LV_LABEL_LONG_MODE_DOTS);
         ai_note("Нажми на имя для смены голоса.");
         ai_row("Проверить голос", ai_action_click, 2);
-#else
-        ai_note("Облачные голоса ещё не подключены.");
 #endif
     } else if (page == 3) {
         ai_option_row(AI_MEMORY);
@@ -1343,7 +1381,7 @@ void pip_ai_settings_page(lv_obj_t *scr, int page)
         ai_row("Очистить память", ai_action_click, 3);
 #endif
     } else {
-        ai_note("Pip AI v0.8.0");
+        ai_note("Pip AI v0.9.0");
         ai_note("Pip-KeyPet / NovikovVisuals");
 #ifdef __EMSCRIPTEN__
         ai_note("WASM / Web Speech");
@@ -1351,7 +1389,7 @@ void pip_ai_settings_page(lv_obj_t *scr, int page)
 #else
         ai_note("ESP32-S3 / LVGL");
         ai_note("Wi-Fi: 2,4 ГГц");
-        ai_note("AI API: DeepSeek (текст)");
+        ai_note("AI API: DeepSeek / Deepgram TTS");
 #endif
     }
     th_text_at(scr, th->small, th->dim, "Нижняя кнопка: назад", -1, 388);

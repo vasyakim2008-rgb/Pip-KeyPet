@@ -82,7 +82,7 @@ EMSCRIPTEN_KEEPALIVE int16_t *sim_audio(int n)
 {
     if (n < 0) n = 0;
     if (n > 8192) n = 8192;
-    if (!pip_rec_render(audio_buf, (size_t)n, audio_rate)) voice_render(audio_buf, n);
+    if (!pip_rec_render(audio_buf, (size_t)n, audio_rate) && !pip_tts_render(audio_buf, (size_t)n, audio_rate)) voice_render(audio_buf, n);
     return audio_buf;
 }
 EMSCRIPTEN_KEEPALIVE int16_t *sim_rec_buffer(void) { return rec_input; }

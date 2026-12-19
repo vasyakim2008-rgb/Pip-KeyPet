@@ -91,3 +91,41 @@ bool pip_key_decode(char out[PIP_STT_KEY_MAX + 1], const uint8_t in[PIP_KEY_RECO
     memcpy(out, in + 16, n);
     return true;
 }
+
+static uint16_t get16(const uint8_t *p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
+static uint32_t get32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
+bool pip_tts_wav_parse(const uint8_t *wav, size_t length, size_t *offset, size_t *samples)
+{
+    if (!wav || !offset || !samples || length < 44 || length > PIP_TTS_CAP ||
+        memcmp(wav, "RIFF", 4) || memcmp(wav+8, "WAVE", 4)) return false;
+    uint32_t riff = get32(wav+4);
+    /* Deepgram batch WAV can use a 0x7fff0000 data-length placeholder.
+       Use the actual, bounded HTTP length only with known placeholder sizes. */
+    bool unknown_riff = riff == 0xffffffffu || riff == 0x7fff0000u ||
+        riff == 0x7fff0024u || riff == 0x7fffffffu || riff == 0;
+    if (!unknown_riff && (riff < 36 || (uint64_t)riff + 8 > length)) return false;
+    size_t end = unknown_riff ? length : (size_t)riff + 8;
+    bool fmt = false;
+    for (size_t i = 12; i + 8 <= end;) {
+        uint32_t n = get32(wav+i+4);
+        size_t body = i+8;
+        if (!memcmp(wav+i, "data", 4)) {
+            bool unknown_data = n == 0xffffffffu || n == 0x7fff0000u || n == 0x7fffffffu || n == 0;
+            size_t bytes = unknown_riff && unknown_data ? end - body : (size_t)n;
+            if (!fmt || !bytes || (bytes & 1u) || bytes > end-body ||
+                bytes/2 > PIP_TTS_RATE * PIP_TTS_MAX_SECONDS) return false;
+            *offset = body; *samples = bytes/2; return true;
+        }
+        if ((size_t)n > end-body) return false;
+        if (!memcmp(wav+i,"fmt ",4)) {
+            if (n < 16 || get16(wav+body) != 1 || get16(wav+body+2) != 1 ||
+                get32(wav+body+4) != PIP_TTS_RATE || get32(wav+body+8) != PIP_TTS_RATE*2u ||
+                get16(wav+body+12) != 2 || get16(wav+body+14) != 16) return false;
+            fmt = true;
+        }
+        size_t padded = (size_t)n + (n & 1u);
+        if (padded > end-body) return false;
+        i = body+padded;
+    }
+    return false;
+}

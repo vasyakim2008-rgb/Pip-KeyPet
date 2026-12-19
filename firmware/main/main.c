@@ -500,6 +500,7 @@ static void audio_task(void *arg)
     bool open = true;
     for (;;) {
         bool recorded = pip_rec_render(buf, 256, AUDIO_RATE);
+        if (!recorded) recorded = pip_tts_render(buf, 256, AUDIO_RATE);
         if (!recorded && !voice_busy()) {
             /* an open I2S keeps the chip awake: shut it while dark and silent (and the mic, sharing it, is shut) */
             if (open && !panel_want && !mic_on()) esp_codec_dev_close(spk), open = false;

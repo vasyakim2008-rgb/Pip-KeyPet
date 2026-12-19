@@ -24,6 +24,7 @@ jobs:
           /tmp/pip-stt-test
           node tools/test_provision.mjs
           node tools/test_chat_bridge.mjs
+          node tools/test_tts_bridge.mjs
           python3 tools/test_provision.py
 
       - name: Build Waveshare ESP32-S3 firmware

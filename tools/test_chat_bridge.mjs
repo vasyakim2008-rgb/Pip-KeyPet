@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 // Exercise the exact EM_JS request body with a synthetic HTTP response and WASM heap.
 // No real credential or network access.
 const c = await readFile(new URL('../ui/stt.c',import.meta.url),'utf8');
-const body = c.match(/EM_JS\(void, browser_request, [^\n]+, \{\n([\s\S]*?)\n\}\);\nEMSCRIPTEN_KEEPALIVE/);
+const body = c.match(/EM_JS\(void, browser_request, [^\n]+, \{\n([\s\S]*?)\n\}\);/);
 assert(body, 'browser bridge missing');
 const heap = new Uint8Array(4096), encoder = new TextEncoder(), decoder = new TextDecoder();
 function put(ptr,s) { heap.set(encoder.encode(s),ptr); heap[ptr+encoder.encode(s).length]=0; }

@@ -15,9 +15,9 @@ EM_JS(void, browser_capture, (int enabled), {
 
 static struct {
     lv_obj_t *status, *detail, *duration, *meter, *record, *play;
-    lv_obj_t *screen, *recognize, *key, *overlay, *input, *hint, *chat_text;
+    lv_obj_t *screen, *recognize, *key, *overlay, *input, *hint, *chat_text, *tts_status, *tts_button;
     lv_timer_t *timer;
-    bool result_shown, chat_key, chat_view;
+    bool result_shown, chat_key, chat_view, auto_spoken;
     uint32_t last_input;
     unsigned received;
     bool source_on;
@@ -73,12 +73,13 @@ static void close_overlay(lv_event_t *e)
 {
     (void)e;
     if (v.chat_view) {
+        pip_tts_stop();
         pip_chat_snapshot(&ui_chat);
         if (ui_chat.state == PIP_STT_RUNNING) pip_chat_cancel();
     }
     if (v.chat_view || v.chat_key) v.result_shown = false;
     v.chat_view = v.chat_key = false;
-    v.chat_text = NULL;
+    v.chat_text = v.tts_status = v.tts_button = NULL;
     if (v.input) lv_textarea_set_text(v.input, "");
     if (v.overlay) lv_obj_delete(v.overlay);
     v.overlay = v.input = v.hint = NULL;
@@ -173,6 +174,17 @@ static lv_obj_t *text_area(lv_obj_t *o, const char *text, int height)
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_LEFT, 0);
     return l;
 }
+static void speak_reply(lv_event_t *e)
+{
+    (void)e;
+    pip_tts_snapshot_t t;
+    pip_tts_snapshot(&t);
+    v.auto_spoken = true;
+    if (t.state == PIP_TTS_LOADING || t.state == PIP_TTS_PLAYING) pip_tts_stop();
+    else if (t.state == PIP_TTS_READY) pip_tts_replay(pip_ai_voice_volume());
+    else pip_tts_start(pip_ai_voice_volume());
+    tick(NULL);
+}
 static void ask_chat(lv_event_t *e)
 {
     (void)e;
@@ -183,9 +195,14 @@ static void ask_chat(lv_event_t *e)
     close_overlay(NULL);
     lv_obj_t *o = new_overlay();
     v.chat_view = true;
+    v.auto_spoken = cached;
     th_text_at(o, th->body, th->text, "Ответ Пипа", -1, 48);
-    v.chat_text = text_area(o, cached ? ui_chat.reply : "Отправляю в DeepSeek…", 239);
-    th_button_at(o, 168, 361, 130, "Назад", false, close_overlay);
+    v.chat_text = text_area(o, cached ? ui_chat.reply : "Отправляю в DeepSeek…", 180);
+    v.tts_status = th_text_at(o, th->small, th->dim, "Голос: Максим", -1, 287);
+    lv_obj_set_width(v.tts_status, 300);
+    lv_obj_set_style_text_align(v.tts_status, LV_TEXT_ALIGN_CENTER, 0);
+    v.tts_button = th_button_at(o, 77, 339, 147, "Озвучить", true, speak_reply);
+    th_button_at(o, 242, 339, 147, "Назад", false, close_overlay);
     if (!cached) pip_chat_start();
     tick(NULL);
 }
@@ -278,6 +295,23 @@ static void tick(lv_timer_t *t)
                 ui_chat.error == PIP_STT_ERR_EMPTY ? "Пустой ответ DeepSeek" : stt_error(ui_chat.error);
         } else if (ui_chat.state == PIP_STT_IDLE) msg = "Запрос отменён";
         label(v.chat_text, msg);
+        if (ui_chat.state == PIP_STT_DONE && !v.auto_spoken) {
+            v.auto_spoken = true;
+            if (pip_ai_speak_enabled()) pip_tts_start(pip_ai_voice_volume());
+        }
+        pip_tts_snapshot_t tts;
+        pip_tts_snapshot(&tts);
+        bool speaking = tts.state == PIP_TTS_LOADING || tts.state == PIP_TTS_PLAYING;
+        const char *voice = tts.state == PIP_TTS_LOADING ? "Максим · синтезирую…" :
+            tts.state == PIP_TTS_PLAYING ? "Максим · говорю…" :
+            tts.state == PIP_TTS_READY ? "Максим · запись готова" : "Голос: Максим";
+        if (tts.state == PIP_TTS_ERROR)
+            voice = tts.error == PIP_STT_ERR_REPLY ? "Не удалось получить аудио" :
+                tts.error == PIP_STT_ERR_EMPTY ? "Нет текста для озвучки" : stt_error(tts.error);
+        label(v.tts_status, voice);
+        label(lv_obj_get_child(v.tts_button, 0), speaking ? "Стоп" : tts.state == PIP_TTS_READY ? "Слушать" : "Озвучить");
+        /* A cancelled native download may still be unwinding; don't start a second request. */
+        lv_obj_set_state(v.tts_button, LV_STATE_DISABLED, ui_chat.state != PIP_STT_DONE || (!speaking && ui_chat.busy));
     }
     if (!active && in.state == PIP_REC_READY) {
         detail = "Распознать → Deepgram";
