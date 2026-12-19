@@ -13,6 +13,7 @@
 
 static uint16_t fb[S * S];
 static struct { bool down; int x, y; } ptr;
+static lv_indev_t *pointer_indev;
 
 static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px) { (void)a; (void)px; lv_display_flush_ready(d); }
 
@@ -31,7 +32,7 @@ EMSCRIPTEN_KEEPALIVE void sim_init(unsigned seed)
     lv_display_t *disp = lv_display_create(S, S);
     lv_display_set_buffers(disp, fb, NULL, sizeof fb, LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(disp, flush_cb);
-    lv_indev_t *indev = lv_indev_create();
+    lv_indev_t *indev = pointer_indev = lv_indev_create();
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, read_cb);
     shell_create();
@@ -41,7 +42,14 @@ EMSCRIPTEN_KEEPALIVE void sim_init(unsigned seed)
 
 EMSCRIPTEN_KEEPALIVE uint16_t *sim_fb(void) { return fb; }
 EMSCRIPTEN_KEEPALIVE void sim_frame(int ms) { lv_tick_inc(ms); lv_timer_handler(); }
-EMSCRIPTEN_KEEPALIVE void sim_touch(int x, int y, int down) { ptr.x = x; ptr.y = y; ptr.down = down; }
+EMSCRIPTEN_KEEPALIVE void sim_touch(int x, int y, int down)
+{
+    bool changed = ptr.down != (down != 0);
+    ptr.x = x; ptr.y = y; ptr.down = down != 0;
+    /* Process press/release within the trusted browser event, not the next
+       animation frame: speech recognition may require user activation. */
+    if (changed && pointer_indev) lv_indev_read(pointer_indev);
+}
 EMSCRIPTEN_KEEPALIVE void sim_imu(float ax, float ay, float az, float dt) { shell_imu(ax, ay, az, dt); }
 EMSCRIPTEN_KEEPALIVE void sim_gyro(float gx, float gy, float gz, float dt) { shell_gyro(gx, gy, gz, dt); }
 EMSCRIPTEN_KEEPALIVE int sim_display_on(void) { return pip_display_on(); }
