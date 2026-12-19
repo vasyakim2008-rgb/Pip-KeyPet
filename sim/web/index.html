@@ -12,6 +12,10 @@
   * { box-sizing: border-box; }
   body { margin: 0; height: 100vh; display: flex; overflow: hidden; background: var(--bg); color: var(--text);
          font: 13px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; }
+  .site-nav { display:flex; gap:8px; margin-bottom:16px; }
+  .site-nav a,.site-nav span { flex:1; text-align:center; text-decoration:none; padding:9px 5px; border:1px solid var(--line); border-radius:8px; color:var(--text); }
+  .site-nav a { color:var(--accent); }
+  .site-nav span { background:var(--btn); }
   #view { flex: 1; position: relative; min-width: 0; }
   #view canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
   #view canvas.screen { cursor: pointer; }
@@ -62,6 +66,7 @@
 <body>
 <div id="view"><div id="hint">Мышь на экране — палец: свайп по Пипу — меню, двойной тап по пустому месту в меню — к Пипу, свайп вниз в приложении — назад · тяни за корпус — наклон · колесо — зум · боковые кнопки: верхняя — меню / открыть, нижняя — назад / знакомство</div></div>
 <div id="panel">
+  <nav class="site-nav" aria-label="Pip"><span aria-current="page">Симулятор</span><a href="./flash.html">Прошить / обновить</a></nav>
   <div class="row">
     <canvas id="preview" width="476" height="476"></canvas>
     <div>
