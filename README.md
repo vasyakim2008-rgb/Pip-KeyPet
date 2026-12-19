@@ -6,6 +6,16 @@
 
 *English below.*
 
+## Pip AI — экспериментальная ветка проекта (v0.4.2)
+
+Это форк оригинального Pip-KeyPet от David Novikov / NovikovVisuals. Оригинальная лицензия MIT и авторство сохранены.
+
+[Открыть WASM-симулятор форка](https://vasyakim2008-rgb.github.io/Pip-KeyPet/). В меню самого Пипа выбери **Настройки**: там находятся стиль, Bluetooth, нейросеть, распознавание, голос, личность и сведения о версии. Нижняя кнопка корпуса возвращает назад.
+
+- В симуляторе есть деморежим без ключа, Web Speech API и системные голоса браузера. Поддержка речи зависит от браузера и доступности его речевого сервиса.
+- Для DeepSeek, OpenAI, Gemini (совместимый endpoint) или пользовательского OpenAI-совместимого API вводи модель, URL и ключ в разделе «Нейросеть». Запросы могут блокироваться CORS. Не вводи основной или долгоживущий секретный ключ на публичной странице: для реального использования нужен доверенный прокси или ограниченный тестовый ключ. Ключ не сохраняется в localStorage.
+- На ESP32 меню компилируется из того же LVGL-кода; автономное подключение Wi-Fi, сетевые AI/STT/TTS и постоянное хранение новых параметров пока не реализованы. Не прошивай устройство непроверенной сборкой.
+
 ## Что нужно
 
 - **Брелок Waveshare ESP32-S3-Touch-AMOLED-1.75C** (продаётся на AliExpress, Amazon и у Waveshare).
@@ -81,6 +91,8 @@ repository as a ZIP, unzip, double-click `Pip-Windows.bat`, `Pip-Mac.command` or
 with a USB-C data cable, open **«Прошить / обновить»** (Flash / update) and press **«Прошить»** (Flash), choosing
 **USB JTAG/serial**. Chrome or Edge is required (Web Serial). Settings — your badge name, your QR links, sleep timer,
 brightness, sounds and reactions — are on the **«Настройки»** (Settings) tab and are stored on the keychain.
+
+**Pip AI fork (experimental):** the [fork's WASM simulator](https://vasyakim2008-rgb.github.io/Pip-KeyPet/) adds an on-device-style Settings group with browser speech, voice and OpenAI-compatible API configuration. The physical ESP32 network/AI backend and persistent assistant settings are not implemented yet. Do not put secret keys in the repository or use long-lived credentials on a public simulator.
 
 ## Лицензия / License
 
