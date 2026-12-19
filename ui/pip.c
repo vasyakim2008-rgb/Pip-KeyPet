@@ -1,5 +1,6 @@
 #include "pip.h"
 #include "stt.h"
+#include "recorder_ui.h"
 #include "shell.h"
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -1044,7 +1045,7 @@ static void touch_cb(lv_event_t *e)
 }
 
 /* Pip AI: browser speech bridge; the device opens its local recorder. */
-static lv_obj_t *ai_button, *ai_capsule, *ai_base, *ai_stem, *ai_bars[7];
+static lv_obj_t *ai_button, *ai_capsule, *ai_base, *ai_stem, *ai_bars[7], *ai_wake_label;
 static unsigned ai_state;
 static uint32_t ai_since;
 static lv_obj_t *ai_part(lv_obj_t *parent, int w, int h, int x, int y)
@@ -1084,6 +1085,7 @@ static void ai_click(lv_event_t *e)
     (void)e;
     if (!pip_display_on()) { pip_wake(); return; }
     pip_seen();
+    if(recorder_ui_wake_armed()) { recorder_ui_wake_disarm(); return; }
 #ifdef __EMSCRIPTEN__
     int active = ai_state != 0;
     /* Browser is the session owner; only its callbacks change the state. */
@@ -1095,6 +1097,15 @@ static void ai_click(lv_event_t *e)
 static void ai_tick(lv_timer_t *t)
 {
     (void)t;
+    recorder_ui_wake_tick();
+    bool armed=recorder_ui_wake_armed();
+    if(armed != !lv_obj_has_flag(ai_wake_label,LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_set_flag(ai_wake_label,LV_OBJ_FLAG_HIDDEN,!armed);
+        lv_color_t color=lv_color_hex(armed?0x79E5BA:0xDADADA);
+        lv_obj_set_style_border_color(ai_capsule,color,0);
+        lv_obj_set_style_border_color(ai_base,color,0);
+        lv_obj_set_style_bg_color(ai_stem,color,0);
+    }
     if (!ai_state) return;
     if (!pip_display_on() || lv_screen_active() != lv_obj_get_parent(ai_button)) {
 #ifdef __EMSCRIPTEN__
@@ -1111,7 +1122,7 @@ static void ai_tick(lv_timer_t *t)
         lv_obj_set_height(ai_bars[i], h);
         lv_obj_align(ai_bars[i], LV_ALIGN_CENTER, (i - 3) * 9, 0);
         lv_obj_set_style_bg_color(ai_bars[i], lv_color_hex(color), 0);
-        lv_obj_set_style_bg_opa(ai_bars[i], ai_state == 2 && (i % 3 != (ms / 180) % 3) ? LV_OPA_30 : LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_opa(ai_bars[i], ai_state == 2 && ((unsigned)i % 3 != (ms / 180) % 3) ? LV_OPA_30 : LV_OPA_COVER, 0);
     }
 }
 /* Native LVGL settings. Browser preferences are persisted by the host;
@@ -1381,7 +1392,7 @@ void pip_ai_settings_page(lv_obj_t *scr, int page)
         ai_row("Очистить память", ai_action_click, 3);
 #endif
     } else {
-        ai_note("Pip AI v0.10.0");
+        ai_note("Pip AI v0.11.0");
         ai_note("Pip-KeyPet / NovikovVisuals");
 #ifdef __EMSCRIPTEN__
         ai_note("WASM / Web Speech");
@@ -1416,6 +1427,12 @@ static void ai_create(lv_obj_t *parent)
     lv_obj_set_style_radius(ai_base, 8, 0);
     ai_stem = ai_part(ai_button, 2, 9, 0, 15);
     for (int i = 0; i < 7; i++) ai_bars[i] = ai_part(ai_button, 4, 8, (i - 3) * 9, 0);
+    ai_wake_label=lv_label_create(parent);
+    lv_label_set_text(ai_wake_label,"Жду фразу");
+    lv_obj_set_style_text_color(ai_wake_label,lv_color_hex(0x79E5BA),0);
+    lv_obj_set_style_text_font(ai_wake_label,th->small,0);
+    lv_obj_align(ai_wake_label,LV_ALIGN_BOTTOM_MID,0,-13);
+    lv_obj_add_flag(ai_wake_label,LV_OBJ_FLAG_HIDDEN);
     ai_show(0);
     lv_timer_create(ai_tick, 60, NULL);
 }

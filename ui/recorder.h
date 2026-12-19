@@ -23,6 +23,8 @@ typedef struct {
 
 void pip_rec_init(void);
 bool pip_rec_start(void);
+/* Short local candidate capture; standby has no eight-second silence timeout. */
+bool pip_rec_start_wake(bool wait_forever);
 void pip_rec_stop(void);
 void pip_rec_cancel(void);
 void pip_rec_input_failed(void);

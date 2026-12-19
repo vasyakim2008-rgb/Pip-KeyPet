@@ -9,7 +9,7 @@ add_subdirectory(../third_party/lvgl lvgl)
 
 file(GLOB THEME_FONTS ../ui/fonts/font_*_*.c)
 set(UI ../ui/face.c ../ui/imu.c ../ui/pip.c ../ui/doodle.c ../ui/pet.c ../ui/shell.c ../ui/apps.c ../ui/voice.c ../ui/profile.c
-       ../ui/theme.c ../ui/phone.c ../ui/mic.c ../ui/maze.c ../ui/wifi_ui.c ../ui/recorder.c ../ui/recorder_ui.c ../ui/stt.c ../ui/stt_protocol.c ${THEME_FONTS})
+       ../ui/theme.c ../ui/phone.c ../ui/mic.c ../ui/maze.c ../ui/wifi_ui.c ../ui/recorder.c ../ui/wake_word.c ../ui/recorder_ui.c ../ui/stt.c ../ui/stt_protocol.c ${THEME_FONTS})
 
 # the owner's own extras, kept out of the public repo (private/ is gitignored): the AITU mark on the badge
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../private/aitu_mark.c)
@@ -29,6 +29,9 @@ else()
     add_executable(pipsim main.c fakephone.c fakewifi.c ${UI})
     add_executable(stt_test stt_test.c ../ui/stt.c ../ui/stt_protocol.c)
     target_include_directories(stt_test PRIVATE ../ui)
+    add_executable(wake_test wake_test.c ../ui/recorder.c ../ui/wake_word.c)
+    target_include_directories(wake_test PRIVATE ../ui)
+    target_link_libraries(wake_test PRIVATE m)
     add_executable(recorder_test recorder_test.c ../ui/recorder.c)
     target_include_directories(recorder_test PRIVATE ../ui)
     target_link_libraries(recorder_test PRIVATE m)

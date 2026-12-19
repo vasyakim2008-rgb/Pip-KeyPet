@@ -24,6 +24,10 @@ jobs:
           /tmp/pip-stt-test
           gcc -Wall -Wextra -Werror -std=gnu11 -Iui sim/dialog_test.c -o /tmp/pip-dialog-test
           /tmp/pip-dialog-test
+          gcc -O2 -Wall -Wextra -Werror -std=gnu11 -Iui sim/wake_test.c ui/wake_word.c ui/recorder.c -lm -o /tmp/pip-wake-test
+          /tmp/pip-wake-test
+          gcc -Wall -Wextra -Werror -std=gnu11 -Iui sim/recorder_test.c ui/recorder.c -lm -o /tmp/pip-recorder-test
+          /tmp/pip-recorder-test
           node tools/test_provision.mjs
           node tools/test_chat_bridge.mjs
           node tools/test_tts_bridge.mjs

@@ -2,6 +2,7 @@
 #include "doodle.h"
 #include "phone.h"
 #include "pip.h"
+#include "recorder_ui.h"
 #include "theme.h"
 #include "voice.h"
 #include <math.h>
@@ -550,6 +551,7 @@ static void go(lv_obj_t *scr, lv_screen_load_anim_t anim, uint32_t ms, bool dele
 
 static void show_menu(lv_screen_load_anim_t anim)
 {
+    recorder_ui_wake_disarm();
     layout();
     go(sh.menu_scr, anim, 250, false);
 }
@@ -574,6 +576,7 @@ static void close_app(void)
 
 static void open_app(int i)
 {
+    recorder_ui_wake_disarm();
     if (sh.style == MENU_LIST && group_owner(i)) { /* the list turns into the group */
         group_enter(apps[i].id, 0);
         if (lv_screen_active() != sh.menu_scr) show_menu(LV_SCREEN_LOAD_ANIM_FADE_IN);
@@ -656,6 +659,7 @@ void shell_set_theme(int theme)
    nothing, but the panel keeps its last frame, so this stays on the glass until the new firmware boots. */
 void shell_updating(void)
 {
+    recorder_ui_external_cancel();
     if (sh.updating) return;
     sh.updating = true;
     pip_wake();

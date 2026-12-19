@@ -1,11 +1,16 @@
 #include "recorder_ui.h"
 #include "recorder.h"
 #include "dialog.h"
+#include "wake_word.h"
 #include "stt.h"
 #include "pip.h"
 #include "shell.h"
 #include "theme.h"
 #include <stdio.h>
+#include <stdlib.h>
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#endif
 #include <string.h>
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -18,6 +23,10 @@ static struct {
     lv_obj_t *status, *detail, *duration, *meter, *record, *play;
     lv_obj_t *screen, *recognize, *key, *overlay, *input, *hint, *chat_text, *tts_status, *tts_button;
     lv_obj_t *dialog_button, *dialog_status, *dialog_note, *dialog_text, *dialog_toggle;
+    lv_obj_t *wake_button, *wake_status, *wake_text, *wake_record, *wake_arm, *wake_reset;
+    bool wake_mode, wake_training, from_wake, wake_voice_stop, returning;
+    uint32_t return_since;
+    const char *wake_note;
     pip_dialog_t dialogue;
     bool dialog_mode;
     const char *dialog_error;
@@ -28,10 +37,55 @@ static struct {
     unsigned received;
     bool source_on;
 } v;
+/* Templates live only in RAM, independently of opening/closing application screens. */
+static struct {
+    pip_wake_model_t model;
+    pip_wake_clip_t sample;
+    bool armed, home_entered, capturing, cool;
+    uint32_t armed_at, last_input, next_at;
+    unsigned received;
+} wake;
 static pip_chat_snapshot_t ui_chat; /* UI thread only; avoid another 1 KB on its stack */
 static void tick(lv_timer_t *t);
 static const char *stt_error(pip_stt_error_t e);
 static void dialog_action(pip_dialog_action_t action);
+static void open_dialog(lv_event_t *e);
+static void dialog_toggle(lv_event_t *e);
+static void wake_training_update(const pip_rec_snapshot_t *in);
+static void wake_home_arm(void);
+bool recorder_ui_wake_armed(void) { return wake.armed; }
+void recorder_ui_wake_disarm(void)
+{
+    if (!wake.armed) return;
+    if (wake.capturing) {
+#ifdef __EMSCRIPTEN__
+        browser_capture(false);
+#endif
+        pip_rec_cancel();
+    }
+    wake.armed = wake.home_entered = wake.capturing = wake.cool = false;
+}
+static void wipe_pcm(int16_t *pcm, size_t n)
+{
+    volatile int16_t *p=pcm;
+    while(n--) *p++=0;
+}
+/* Only a finished local candidate is copied; never call STT from standby or training. */
+static bool wake_features(void)
+{
+    size_t max=PIP_REC_RATE*PIP_WAKE_CAPTURE_MS/1000u;
+#ifdef ESP_PLATFORM
+    int16_t *pcm=heap_caps_malloc(max*sizeof *pcm,MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    int16_t *pcm=malloc(max*sizeof *pcm);
+#endif
+    if(!pcm) return false;
+    size_t n=pip_rec_copy_pcm(pcm,max);
+    bool ok=pip_wake_extract(&wake.sample,pcm,n);
+    wipe_pcm(pcm,n);
+    free(pcm);
+    return ok;
+}
 static void source(bool on)
 {
     if (v.source_on == on) return;
@@ -49,6 +103,14 @@ static void dialog_cleanup(void)
 }
 void recorder_ui_external_cancel(void)
 {
+    recorder_ui_wake_disarm();
+    if(v.wake_training) {
+        v.wake_training=false;
+        source(false);
+        pip_rec_cancel();
+        v.wake_note="Запись отменена";
+    }
+    v.from_wake=v.returning=false;
     if (v.dialog_mode && pip_dialog_active(&v.dialogue)) {
         pip_dialog_end(&v.dialogue, DLG_REASON_STOP);
         dialog_cleanup();
@@ -94,6 +156,11 @@ static void label(lv_obj_t *o, const char *txt)
 static void close_overlay(lv_event_t *e)
 {
     (void)e;
+    if (v.wake_mode) {
+        if(v.wake_training) { source(false); pip_rec_cancel(); }
+        v.wake_mode=v.wake_training=false;
+        v.wake_status=v.wake_text=v.wake_record=v.wake_arm=v.wake_reset=NULL;
+    }
     if (v.dialog_mode) {
         recorder_ui_external_cancel();
         v.dialog_mode = false;
@@ -242,8 +309,8 @@ static void show_result(const char *text)
     th_text_at(o, th->body, th->text, "Распознанный текст", -1, 48);
     text_area(o, text, 186);
     pip_chat_snapshot(&ui_chat);
-    th_button_at(o, 77, 302, 147, ui_chat.state == PIP_STT_DONE ? "Ответ" : "Спросить", true, ask_chat);
-    th_button_at(o, 242, 302, 147, "Ключ ИИ", false, open_chat_key);
+    th_button_at(o, 77, 292, 147, ui_chat.state == PIP_STT_DONE ? "Ответ" : "Спросить", true, ask_chat);
+    th_button_at(o, 242, 292, 147, "Ключ ИИ", false, open_chat_key);
     th_button_at(o, 168, 361, 130, "Назад", false, close_overlay);
 }
 static void recognize(lv_event_t *e)
@@ -347,6 +414,7 @@ static void dialog_update(const pip_rec_snapshot_t *in, const pip_stt_snapshot_t
             if (st->state == PIP_STT_DONE) {
                 snprintf(v.dialog_message, sizeof v.dialog_message, "Ты: %s", st->transcript);
                 event = pip_dialog_stop_phrase(st->transcript) ? DLG_VOICE_STOP : DLG_OK;
+                if(event==DLG_VOICE_STOP) v.wake_voice_stop=true;
             } else if (st->state != PIP_STT_RUNNING) { event = DLG_ERROR; v.dialog_error = stt_error(st->error); }
             break;
         case DLG_CHAT:
@@ -400,6 +468,9 @@ static void dialog_update(const pip_rec_snapshot_t *in, const pip_stt_snapshot_t
         snprintf(note, sizeof note, "%s", v.dialog_error);
     else if (pip_dialog_active(&v.dialogue))
         snprintf(note, sizeof note, "Реплики: %u/%u", v.dialogue.turns, PIP_DIALOG_MAX_TURNS);
+    else if (v.dialogue.phase == DLG_ENDED && v.from_wake &&
+             (v.dialogue.reason == DLG_REASON_SILENT || v.dialogue.reason == DLG_REASON_LIMIT || v.wake_voice_stop))
+        snprintf(note, sizeof note, "Вернусь к ожиданию…");
     else if (v.dialogue.phase == DLG_ENDED)
         snprintf(note, sizeof note, "Реплик: %u/%u · микрофон выкл.", v.dialogue.turns, PIP_DIALOG_MAX_TURNS);
     else snprintf(note, sizeof note, "До %u реплик · запросы платные", PIP_DIALOG_MAX_TURNS);
@@ -411,6 +482,7 @@ static void dialog_toggle(lv_event_t *e)
 {
     (void)e;
     if (pip_dialog_active(&v.dialogue)) {
+        v.from_wake=v.returning=false; /* physical/touch Stop turns standby off too */
         pip_dialog_end(&v.dialogue, DLG_REASON_STOP);
         dialog_cleanup();
         tick(NULL);
@@ -434,6 +506,7 @@ static void dialog_toggle(lv_event_t *e)
         tick(NULL);
         return;
     }
+    v.returning=v.wake_voice_stop=false;
     v.dialog_error = NULL;
     snprintf(v.dialog_message, sizeof v.dialog_message, "Скажи фразу после «Слушаю…». Для выхода: «Пип, стоп».");
     label(v.dialog_text, v.dialog_message);
@@ -449,6 +522,7 @@ static void open_dialog(lv_event_t *e)
     if (st.busy) return;
     source(false); pip_rec_cancel(); pip_stt_cancel(); pip_dialog_history_end();
     v.dialog_mode = true;
+    v.from_wake=v.wake_voice_stop=v.returning=false;
     v.dialogue = (pip_dialog_t){0};
     v.dialog_error = NULL;
     v.dialog_message[0]=0;
@@ -463,6 +537,176 @@ static void open_dialog(lv_event_t *e)
     v.dialog_toggle = th_button_at(o, 77, 355, 147, "Начать", true, dialog_toggle);
     th_button_at(o, 242, 355, 147, "Назад", false, close_overlay);
     tick(NULL);
+}
+/* ---------- Local wake phrase: explicit enrollment and one owner of the recorder ---------- */
+static void wake_record(lv_event_t *e)
+{
+    (void)e;
+    if(!v.wake_mode || v.wake_training || wake.model.count>=PIP_WAKE_SAMPLES) return;
+    pip_stt_snapshot_t st;
+    pip_stt_snapshot(&st);
+    if(st.busy) return;
+    pip_stt_cancel();
+    pip_rec_cancel();
+    if(!pip_rec_start_wake(false)) { v.wake_note="Недостаточно памяти"; tick(NULL); return; }
+    v.wake_training=true;
+    v.wake_note=NULL;
+    v.received=0;
+    v.last_input=lv_tick_get();
+    source(true);
+    tick(NULL);
+}
+static void wake_reset(lv_event_t *e)
+{
+    (void)e;
+    source(false);
+    pip_rec_cancel();
+    v.wake_training=false;
+    pip_wake_clear(&wake.model);
+    memset(&wake.sample,0,sizeof wake.sample);
+    v.wake_note="Образцы удалены";
+    tick(NULL);
+}
+static void wake_home_arm(void)
+{
+    /* Called on the LVGL thread only. Leaving the app closes its recording first. */
+    if(wake.model.count!=PIP_WAKE_SAMPLES) return;
+    shell_home(); /* may call recorder_ui_close(), so arm only after that returns */
+    wake.armed=true;
+    wake.home_entered=wake.capturing=wake.cool=false;
+    wake.armed_at=lv_tick_get();
+}
+static void wake_arm(lv_event_t *e)
+{
+    (void)e;
+    if(!v.wake_mode || v.wake_training || wake.model.count!=PIP_WAKE_SAMPLES) return;
+    pip_stt_snapshot_t st;
+    pip_stt_snapshot(&st);
+    pip_chat_snapshot(&ui_chat);
+    if(st.busy) return;
+    if(!st.key_set || !ui_chat.key_set) {
+        v.wake_note="Для диалога задай ключи Deepgram и DeepSeek";
+        tick(NULL); return;
+    }
+    wake_home_arm();
+}
+static void open_wake(lv_event_t *e)
+{
+    (void)e;
+    if(v.overlay) return;
+    pip_stt_snapshot_t st;
+    pip_stt_snapshot(&st);
+    if(st.busy) return;
+    source(false); pip_rec_cancel(); pip_stt_cancel();
+    v.wake_mode=true;
+    v.wake_training=false;
+    v.wake_note=NULL;
+    lv_obj_t *o=new_overlay();
+    th_text_at(o,th->body,th->text,"По фразе",-1,42);
+    th_text_at(o,th->body,th->accent,"«Привет, Пип»",-1,82);
+    v.wake_status=th_text_at(o,th->body,th->text,"",-1,126);
+    v.wake_text=text_area(o,"",120);
+    lv_obj_align(lv_obj_get_parent(v.wake_text),LV_ALIGN_TOP_MID,0,158);
+    v.wake_record=th_button_at(o,123,290,220,"Записать фразу",true,wake_record);
+    v.wake_arm=th_button_at(o,77,345,147,"Включить",true,wake_arm);
+    v.wake_reset=th_button_at(o,242,345,147,"Сброс",false,wake_reset);
+    th_button_at(o,160,397,146,"Назад",false,close_overlay);
+    tick(NULL);
+}
+static void wake_training_update(const pip_rec_snapshot_t *in)
+{
+    if(!v.wake_mode) return;
+    if(v.wake_training && in->state==PIP_REC_READY) {
+        source(false);
+        bool ok=wake_features() && pip_wake_enroll(&wake.model,&wake.sample);
+        memset(&wake.sample,0,sizeof wake.sample);
+        pip_rec_cancel();
+        v.wake_training=false;
+        v.wake_note=ok ? (wake.model.count==PIP_WAKE_SAMPLES?"Готово. Включи ожидание":"Образец принят") : "Повтори фразу чётко, без шума";
+    } else if(v.wake_training && in->state!=PIP_REC_WAITING && in->state!=PIP_REC_RECORDING) {
+        source(false); pip_rec_cancel();
+        v.wake_training=false;
+        v.wake_note="Не слышу фразу. Попробуй ещё";
+    }
+    char info[112];
+    if(v.wake_training) {
+        label(v.wake_status,in->state==PIP_REC_RECORDING?"Записываю…":"Скажи «Привет, Пип»");
+        label(v.wake_text,"Произнеси только эту фразу обычным голосом, затем сделай паузу.");
+    } else {
+        snprintf(info,sizeof info,"Образцы: %u/%u",wake.model.count,PIP_WAKE_SAMPLES);
+        label(v.wake_status,info);
+        label(v.wake_text,v.wake_note?v.wake_note:wake.model.count==PIP_WAKE_SAMPLES?
+            "Включи ожидание на лице Пипа. Распознавание локальное; образцы только в RAM.":
+            "Запиши фразу три раза. Не меняй расстояние до микрофона. Аудио не отправляется в сеть.");
+    }
+    lv_obj_set_state(v.wake_record,LV_STATE_DISABLED,v.wake_training||wake.model.count==PIP_WAKE_SAMPLES);
+    lv_obj_set_state(v.wake_arm,LV_STATE_DISABLED,v.wake_training||wake.model.count!=PIP_WAKE_SAMPLES);
+    lv_obj_set_state(v.wake_reset,LV_STATE_DISABLED,!v.wake_training&&!wake.model.count);
+}
+void recorder_ui_wake_tick(void)
+{
+    uint32_t now=lv_tick_get();
+    /* After a hands-free session falls silent or the voice says stop, return to standby.
+       Error, physical Stop, Back and tab hide leave it disarmed. */
+    if(v.dialog_mode && v.from_wake && v.dialogue.phase==DLG_ENDED &&
+       (v.dialogue.reason==DLG_REASON_SILENT || v.dialogue.reason==DLG_REASON_LIMIT || v.wake_voice_stop)) {
+        if(!v.returning) { v.returning=true; v.return_since=now; }
+        else if((uint32_t)(now-v.return_since)>=2000u) {
+            pip_stt_snapshot_t st;
+            pip_stt_snapshot(&st);
+            if(st.busy) return; /* a cancelled native request may still be unwinding */
+            v.from_wake=false;
+            wake_home_arm();
+            return;
+        }
+    }
+    if(!wake.armed) return;
+    if((uint32_t)(now-wake.armed_at)>=PIP_WAKE_IDLE_MS) { recorder_ui_wake_disarm(); return; }
+    if(strcmp(shell_where(),"pip")) {
+        if(wake.home_entered || (uint32_t)(now-wake.armed_at)>1500u) recorder_ui_wake_disarm();
+        return;
+    }
+    wake.home_entered=true;
+    if(!wake.capturing) {
+        if(wake.cool && (uint32_t)(now-wake.next_at)<400u) return;
+        wake.cool=false;
+        if(!pip_rec_start_wake(true)) { recorder_ui_wake_disarm(); return; }
+        wake.capturing=true; wake.received=0; wake.last_input=now;
+#ifdef __EMSCRIPTEN__
+        browser_capture(true);
+#endif
+        return;
+    }
+    pip_rec_snapshot_t in;
+    pip_rec_snapshot(&in);
+    if(in.state==PIP_REC_WAITING || in.state==PIP_REC_RECORDING) {
+        if(in.received_ms!=wake.received) { wake.received=in.received_ms; wake.last_input=now; }
+#ifdef __EMSCRIPTEN__
+        unsigned startup=15000u;
+#else
+        unsigned startup=3500u;
+#endif
+        if((uint32_t)(now-wake.last_input)>(wake.received?3000u:startup)) recorder_ui_wake_disarm();
+        return;
+    }
+#ifdef __EMSCRIPTEN__
+    browser_capture(false);
+#endif
+    wake.capturing=false;
+    if(in.state!=PIP_REC_READY) { pip_rec_cancel(); recorder_ui_wake_disarm(); return; }
+    bool match=wake_features() && pip_wake_matches(&wake.model,&wake.sample);
+    memset(&wake.sample,0,sizeof wake.sample);
+    pip_rec_cancel();
+    if(!match) { wake.cool=true; wake.next_at=lv_tick_get(); return; }
+    recorder_ui_wake_disarm();
+    pip_wake(); /* a recognised phrase may light the display even if it had dimmed */
+    if(shell_open("micrec")) {
+        open_dialog(NULL);
+        if(v.dialog_mode) {
+            v.from_wake=true;
+            dialog_toggle(NULL);
+        }
+    }
 }
 static void tick(lv_timer_t *t)
 {
@@ -501,6 +745,7 @@ static void tick(lv_timer_t *t)
     }
     pip_stt_snapshot_t st;
     pip_stt_snapshot(&st);
+    wake_training_update(&in);
     dialog_update(&in, &st);
     if (v.chat_view && v.chat_text) {
         pip_chat_snapshot(&ui_chat);
@@ -554,11 +799,13 @@ static void tick(lv_timer_t *t)
     lv_obj_set_state(v.recognize, LV_STATE_DISABLED, st.busy || in.state != PIP_REC_READY);
     lv_obj_set_state(v.key, LV_STATE_DISABLED, st.busy || active);
     lv_obj_set_state(v.dialog_button, LV_STATE_DISABLED, st.busy || active || in.state == PIP_REC_PLAYING);
+    lv_obj_set_state(v.wake_button, LV_STATE_DISABLED, st.busy || active || in.state == PIP_REC_PLAYING);
     label(lv_obj_get_child(v.recognize, 0), st.state == PIP_STT_DONE ? "Текст" : "Распознать");
     label(lv_obj_get_child(v.key, 0), st.key_set ? "Ключ задан" : "API-ключ");
 }
 void recorder_ui_open(lv_obj_t *screen)
 {
+    recorder_ui_wake_disarm();
     memset(&v, 0, sizeof v);
     pip_rec_cancel();
     pip_stt_cancel();
@@ -576,12 +823,13 @@ void recorder_ui_open(lv_obj_t *screen)
     lv_obj_set_style_bg_color(v.meter, lv_color_hex(th->panel), LV_PART_MAIN);
     lv_obj_set_style_bg_color(v.meter, lv_color_hex(th->accent), LV_PART_INDICATOR);
     v.duration = th_text_at(screen, th->body, th->text, "", -1, 207);
-    v.record = th_button_at(screen, 77, 247, 147, "Запись", true, record);
-    v.play = th_button_at(screen, 242, 247, 147, "Слушать", false, play);
-    v.recognize = th_button_at(screen, 77, 302, 147, "Распознать", true, recognize);
-    v.key = th_button_at(screen, 242, 302, 147, "API-ключ", false, open_key);
-    v.dialog_button = th_button_at(screen, 77, 361, 147, "Диалог", true, open_dialog);
-    th_button_at(screen, 242, 361, 147, "Назад", false, back);
+    v.record = th_button_at(screen, 77, 239, 147, "Запись", true, record);
+    v.play = th_button_at(screen, 242, 239, 147, "Слушать", false, play);
+    v.recognize = th_button_at(screen, 77, 292, 147, "Распознать", true, recognize);
+    v.key = th_button_at(screen, 242, 292, 147, "API-ключ", false, open_key);
+    v.dialog_button = th_button_at(screen, 77, 345, 147, "Диалог", true, open_dialog);
+    v.wake_button = th_button_at(screen, 242, 345, 147, "По фразе", false, open_wake);
+    th_button_at(screen, 160, 397, 146, "Назад", false, back);
     tick(NULL);
     v.timer = lv_timer_create(tick, 100, NULL);
 }
@@ -600,7 +848,7 @@ bool recorder_ui_button(int id)
 {
     if (v.overlay) {
         if (id == PIP_BTN_BOOT) { close_overlay(NULL); return true; }
-        if (id == PIP_BTN_PWR) { if (v.dialog_mode) dialog_toggle(NULL); else if (v.input) save_key(NULL); else close_overlay(NULL); return true; }
+        if (id == PIP_BTN_PWR) { if (v.dialog_mode) dialog_toggle(NULL); else if (v.wake_mode) { if(v.wake_training) { source(false); pip_rec_cancel(); v.wake_training=false; v.wake_note="Запись отменена"; tick(NULL); } else if(wake.model.count==PIP_WAKE_SAMPLES) wake_arm(NULL); else wake_record(NULL); } else if (v.input) save_key(NULL); else close_overlay(NULL); return true; }
     }
     if (id == PIP_BTN_PWR) { record(NULL); return true; }
     return false;

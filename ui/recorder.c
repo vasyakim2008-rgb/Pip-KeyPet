@@ -1,4 +1,5 @@
 #include "recorder.h"
+#include "wake_word.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,7 +21,8 @@ static struct {
     pip_rec_state_t state;
     pip_rec_error_t error;
     int16_t *mem;                /* PCM then pre-roll; heap/PSRAM, only for this session */
-    size_t count, pre_count, pre_pos, received, frame_used;
+    size_t count, pre_count, pre_pos, received, frame_used, capture_cap;
+    bool wait_forever;
     int16_t frame[FRAME];
     unsigned above, quiet, rms;
     float noise;
@@ -56,17 +58,21 @@ static void fail(pip_rec_error_t error)
     r.state = PIP_REC_ERROR;
     r.error = error;
 }
-bool pip_rec_start(void)
+static bool start_capture(bool short_clip, bool wait_forever)
 {
     if (!lock()) return false;
     discard();
     r.mem = allocate();
     if (!r.mem) { fail(PIP_REC_ERR_MEMORY); unlock(); return false; }
     r.state = PIP_REC_WAITING;
+    r.capture_cap = short_clip ? PIP_REC_RATE * PIP_WAKE_CAPTURE_MS / 1000u : CAP;
+    r.wait_forever = wait_forever;
     r.noise = 100;
     unlock();
     return true;
 }
+bool pip_rec_start(void) { return start_capture(false, false); }
+bool pip_rec_start_wake(bool wait_forever) { return start_capture(true, wait_forever); }
 void pip_rec_cancel(void)
 {
     if (!lock()) return;
@@ -161,14 +167,14 @@ static void process_frame(void)
             pre_copy();
             r.state = PIP_REC_RECORDING;
             r.quiet = 0;
-        } else if (r.received >= WAIT_FRAMES * FRAME) fail(PIP_REC_ERR_NO_SPEECH);
+        } else if (!r.wait_forever && r.received >= WAIT_FRAMES * FRAME) fail(PIP_REC_ERR_NO_SPEECH);
     } else if (r.state == PIP_REC_RECORDING) {
-        size_t n = CAP - r.count < FRAME ? CAP - r.count : FRAME;
+        size_t n = r.capture_cap - r.count < FRAME ? r.capture_cap - r.count : FRAME;
         memcpy(r.mem + r.count, r.frame, n * sizeof(int16_t));
         r.count += n;
         r.quiet = r.rms < fmaxf(250, r.noise * 2) ? r.quiet + 1 : 0;
         if (r.quiet >= END_FRAMES) finish(true);
-        else if (r.count >= CAP) finish(false);
+        else if (r.count >= r.capture_cap) finish(false);
     }
 }
 void pip_rec_feed(const int16_t *samples, size_t count, unsigned rate)
