@@ -183,6 +183,14 @@ static float glyph(int icon, float x, float y)
         for (int i = 0; i < 5; i++) d = fminf(d, segment(x, y, p[i][0] * 1.1f, p[i][1] * 1.1f, p[i + 1][0] * 1.1f, p[i + 1][1] * 1.1f, 4.5f));
         return d;
     }
+    case ICON_SETTINGS: { /* gear with eight teeth and a circular opening */
+        float d = circle(x, y, 0, 0, 27);
+        for (int i = 0; i < 8; i++) {
+            float a = i * 0.78539816f, c = cosf(a), sn = sinf(a);
+            d = fminf(d, box(x*c + y*sn - 29, -x*sn + y*c, 9, 6, 2));
+        }
+        return fmaxf(d, -circle(x, y, 0, 0, 12));
+    }
     case ICON_NOISE: { /* a sound wave as five level bars */
         static const float hs[5] = {10, 22, 34, 24, 14};
         float d = 1e9f;
