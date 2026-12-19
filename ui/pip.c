@@ -9,9 +9,7 @@ EM_JS(void, ai_text_write, (int key, const char *value), {
 });
 EM_JS(void, ai_text_read, (int key, char *out, int cap), {
     var value = window.pipAIReadText ? window.pipAIReadText(key) : "";
-    var bytes = new TextEncoder().encode(value);
-    var n = Math.min(bytes.length, cap - 1);
-    HEAPU8.set(bytes.subarray(0,n),out);
+    var n = new TextEncoder().encodeInto(value, HEAPU8.subarray(out,out+cap-1)).written;
     HEAPU8[out+n] = 0;
 });
 EM_JS(void, ai_action, (int action), {
@@ -1134,6 +1132,9 @@ static const char *const ai_names[AI_N] = {
 };
 static const int ai_counts[AI_N] = {5,2,3,3,2,2,3,4};
 static lv_obj_t *ai_settings_scr, *ai_list;
+#ifdef __EMSCRIPTEN__
+static lv_obj_t *ai_voice_label;
+#endif
 #if defined(__EMSCRIPTEN__) && LV_USE_KEYBOARD && LV_USE_TEXTAREA
 static lv_obj_t *ai_editor, *ai_input;
 static int ai_edit_key;
@@ -1185,12 +1186,18 @@ static void ai_note(const char *text)
 {
     lv_obj_t *l = th_text(ai_list, th->small, th->dim, text);
     lv_obj_set_width(l, 284);
-    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
 }
 #ifdef __EMSCRIPTEN__
 static void ai_action_click(lv_event_t *e)
 {
-    ai_action((int)(intptr_t)lv_event_get_user_data(e));
+    int action = (int)(intptr_t)lv_event_get_user_data(e);
+    ai_action(action);
+    if (action == 1 && ai_voice_label) {
+        char value[160] = {0};
+        ai_text_read(5, value, sizeof value);
+        lv_label_set_text(ai_voice_label, value);
+    }
 }
 #endif
 #if defined(__EMSCRIPTEN__) && LV_USE_KEYBOARD && LV_USE_TEXTAREA
@@ -1271,6 +1278,9 @@ void pip_ai_settings_close(void)
     ai_editor = ai_input = NULL;
 #endif
     ai_settings_scr = ai_list = NULL;
+#ifdef __EMSCRIPTEN__
+    ai_voice_label = NULL;
+#endif
 }
 void pip_ai_settings_page(lv_obj_t *scr, int page)
 {
@@ -1314,7 +1324,12 @@ void pip_ai_settings_page(lv_obj_t *scr, int page)
         ai_option_row(AI_PITCH);
         ai_option_row(AI_VOLUME);
 #ifdef __EMSCRIPTEN__
-        ai_row("Следующий голос", ai_action_click, 1);
+        char voice_name[160] = {0};
+        ai_text_read(5, voice_name, sizeof voice_name);
+        ai_voice_label = ai_row(voice_name, ai_action_click, 1);
+        lv_obj_set_width(ai_voice_label, 276);
+        lv_label_set_long_mode(ai_voice_label, LV_LABEL_LONG_MODE_DOTS);
+        ai_note("Нажми на имя для смены голоса.");
         ai_row("Проверить голос", ai_action_click, 2);
 #else
         ai_note("Облачные голоса ещё не подключены.");
