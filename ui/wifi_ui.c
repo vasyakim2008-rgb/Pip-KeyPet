@@ -66,7 +66,7 @@ static void open_password(void)
     lv_textarea_set_password_mode(w.password, true);
     lv_textarea_set_password_show_time(w.password, 0);
     lv_textarea_set_placeholder_text(w.password, "Пароль Wi-Fi");
-    w.hint = th_text_at(w.editor, th->small, th->dim, w.shown.simulated ? "Введи тестовый пароль" : "Пароль сети", -1, 151);
+    w.hint = th_text_at(w.editor, th->small, th->dim, w.shown.simulated ? "Демо-пароль: testpass" : "Пароль сети", -1, 151);
     lv_obj_t *kb = lv_keyboard_create(w.editor);
     lv_obj_set_size(kb, 354, 164);
     lv_obj_align(kb, LV_ALIGN_TOP_MID, 0, 181);

@@ -10,6 +10,8 @@ static const pip_wifi_ap_t demo[] = {
     {"Office EAP", -77, PIP_WIFI_UNSUPPORTED}
 };
 static uint32_t scan_at, connect_at;
+/* Only a result flag is retained, never the entered password. */
+static const char *connection_error;
 static char saved_ssid[PIP_WIFI_SSID];
 
 void pip_wifi_init(void) {}
@@ -22,6 +24,14 @@ static void update(void)
         s.scan_revision++;
     }
     if (s.state == PIP_WIFI_CONNECTING && lv_tick_elaps(connect_at) >= 1000) {
+        if (connection_error) {
+            s.state = PIP_WIFI_ERROR;
+            s.ip[0] = 0;
+            s.rssi = 0;
+            strcpy(s.error, connection_error);
+            connection_error = NULL;
+            return;
+        }
         s.state = PIP_WIFI_CONNECTED;
         s.saved = true;
         strcpy(saved_ssid, s.ssid);
@@ -49,6 +59,8 @@ bool pip_wifi_enable(bool enabled)
     s.count = 0;
     s.scan_revision++;
     s.ssid[0] = s.ip[0] = s.error[0] = 0;
+    connection_error = NULL;
+    s.rssi = 0;
     s.state = enabled ? PIP_WIFI_IDLE : PIP_WIFI_OFF;
     if (enabled && s.saved) {
         strcpy(s.ssid, saved_ssid);
@@ -61,8 +73,18 @@ bool pip_wifi_connect(const char *ssid, const char *password, pip_wifi_security_
 {
     if (!s.enabled || s.scanning || s.state == PIP_WIFI_CONNECTING ||
         !pip_wifi_credentials_valid(ssid, password, security)) return false;
+    /* A real connection attempt is asynchronous; use a fixed demo password
+       to exercise both the successful and rejected authentication paths. */
+    connection_error = "Сеть недоступна";
+    for (size_t i = 0; i < sizeof demo / sizeof demo[0]; ++i) {
+        if (strcmp(demo[i].ssid, ssid) || demo[i].security != security) continue;
+        connection_error = security == PIP_WIFI_PERSONAL && strcmp(password, "testpass")
+            ? "Неверный пароль" : NULL;
+        break;
+    }
     strcpy(s.ssid, ssid);
     s.ip[0] = s.error[0] = 0;
+    s.rssi = 0;
     s.state = PIP_WIFI_CONNECTING;
     connect_at = lv_tick_get();
     return true;
@@ -70,6 +92,8 @@ bool pip_wifi_connect(const char *ssid, const char *password, pip_wifi_security_
 bool pip_wifi_forget(void)
 {
     s.saved = false;
+    connection_error = NULL;
+    s.rssi = 0;
     saved_ssid[0] = s.ssid[0] = s.ip[0] = s.error[0] = 0;
     s.state = s.enabled ? PIP_WIFI_IDLE : PIP_WIFI_OFF;
     return true;
