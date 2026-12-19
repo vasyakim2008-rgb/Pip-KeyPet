@@ -255,7 +255,7 @@ static void enable_radio(void)
 }
 static void handle_command(command_t *command)
 {
-   -switch (command->type) {
+   switch (command->type) {
     case CMD_ON:
         if (!wanted || !started) { enable_radio(); (void)save_enabled(true); }
         break;
