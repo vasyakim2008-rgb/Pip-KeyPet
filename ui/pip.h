@@ -69,3 +69,9 @@ int pip_find_mood(const char *name); /* -1 if unknown */
 float pip_frame_worst(int secs, const char **mood, const char **reaction);
 /* Debug keys: '1'..'9','0','-','=' moods, ' ' next mood, 'b' blink, 'm' meet */
 void pip_key(char k);
+
+
+/* Shared LVGL assistant settings pages, opened by the original app shell. */
+void pip_ai_settings_page(lv_obj_t *scr, int page);
+void pip_ai_settings_close(void);
+bool pip_ai_settings_button(int id);
