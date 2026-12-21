@@ -267,7 +267,7 @@ const ttsButton=document.createElement('button'); ttsButton.textContent='Про�
 
 const apiBox = document.createElement('section');
 apiBox.style.cssText='display:grid;gap:8px;margin-top:16px';
-apiBox.innerHTML=`<details hidden><summary>Внутренние параметры</summary>
+apiBox.innerHTML=`<details><summary>Ввод и вставка текста — настройки AI</summary><p>Нажми на поле и вставь текст обычной клавиатурой телефона или Ctrl+V. Ключ хранится только до перезагрузки.</p>
 <label>Провайдер <select id="ai-provider"><option value="demo">Демо (без ключа)</option><option value="deepseek">DeepSeek</option><option value="openai">OpenAI</option><option value="gemini">Gemini (совместимый API)</option><option value="custom">OpenAI-совместимый API</option></select></label>
 <label>URL API <input id="ai-url" type="url" style="width:100%" placeholder="https://api.deepseek.com/chat/completions"></label>
 <label>Модель <input id="ai-model" style="width:100%" placeholder="deepseek-flash"></label>
@@ -323,6 +323,7 @@ chatBox.querySelector('button').onclick = () => {
 const field = id => apiBox.querySelector('#ai-'+id);
 const presets={deepseek:['https://api.deepseek.com/chat/completions','deepseek-flash'],openai:['https://api.openai.com/v1/chat/completions','gpt-4o-mini'],gemini:['https://generativelanguage.googleapis.com/v1beta/openai/chat/completions','']};
 let historyAI=[];
+const orcaPreset=document.createElement('button');orcaPreset.type='button';orcaPreset.textContent='OrcaRouter — настроить';apiBox.querySelector('details').prepend(orcaPreset);orcaPreset.onclick=()=>{field('provider').value='custom';field('provider').dispatchEvent(new Event('change'));field('url').value='https://api.orcarouter.ai/v1/chat/completions';field('model').value='deepseek/deepseek-v4.1-flash-1214-free';field('save').click();syncNativePrefs();field('key').focus();};
 const prefs=['provider','url','model','speak','name','personality','lang','wait','voice','rate','pitch','volume','memory'];
 let savedVoice='';
 try {const saved=JSON.parse(localStorage.getItem('pip-ai-prefs-v1')||'{}'); for(const k of prefs){if(!(k in saved))continue;const el=field(k);if(k==='voice'){savedVoice=String(saved[k]);continue;}if(el.type==='checkbox')el.checked=!!saved[k];else el.value=String(saved[k]);}}catch{}
