@@ -115,6 +115,8 @@ EMSCRIPTEN_KEEPALIVE int sim_chat_key_save(void)
     memset(stt_key_input, 0, sizeof stt_key_input);
     return ok;
 }
+EMSCRIPTEN_KEEPALIVE int sim_chat_openai_set(int enabled) { return pip_chat_set_browser_openai(enabled != 0); }
+EMSCRIPTEN_KEEPALIVE int sim_chat_openai_active(void) { return pip_chat_uses_openai(); }
 EMSCRIPTEN_KEEPALIVE void sim_stt_cancel(void) { recorder_ui_external_cancel(); pip_stt_cancel(); }
 EMSCRIPTEN_KEEPALIVE void sim_dialog_abort(void) { recorder_ui_external_cancel(); }
 EMSCRIPTEN_KEEPALIVE int sim_rec_active(void) { return pip_rec_wanted(); }

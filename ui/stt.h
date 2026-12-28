@@ -30,6 +30,10 @@ typedef struct {
     char reply[PIP_STT_TEXT_MAX];
 } pip_chat_snapshot_t;
 bool pip_chat_set_key(const char *key);
+bool pip_chat_uses_openai(void); /* false outside the web simulator */
+#ifdef __EMSCRIPTEN__
+bool pip_chat_set_browser_openai(bool enabled); /* same-origin relay, no browser key */
+#endif
 void pip_chat_snapshot(pip_chat_snapshot_t *out);
 bool pip_chat_start(void); /* send only the already recognized text */
 void pip_chat_cancel(void);

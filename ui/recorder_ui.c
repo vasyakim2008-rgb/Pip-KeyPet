@@ -48,6 +48,7 @@ static struct {
 static pip_chat_snapshot_t ui_chat; /* UI thread only; avoid another 1 KB on its stack */
 static void tick(lv_timer_t *t);
 static const char *stt_error(pip_stt_error_t e);
+static const char *chat_error(pip_stt_error_t e);
 static void dialog_action(pip_dialog_action_t action);
 static void open_dialog(lv_event_t *e);
 static void dialog_toggle(lv_event_t *e);
@@ -65,6 +66,7 @@ void recorder_ui_wake_disarm(void)
     }
     wake.armed = wake.home_entered = wake.capturing = wake.cool = false;
 }
+
 static void wipe_pcm(int16_t *pcm, size_t n)
 {
     volatile int16_t *p=pcm;
@@ -292,7 +294,7 @@ static void ask_chat(lv_event_t *e)
     v.chat_view = true;
     v.auto_spoken = cached;
     th_text_at(o, th->body, th->text, "Ответ Пипа", -1, 48);
-    v.chat_text = text_area(o, cached ? ui_chat.reply : "Отправляю в DeepSeek…", 180);
+    v.chat_text = text_area(o, cached ? ui_chat.reply : (pip_chat_uses_openai() ? "Отправляю в OpenAI…" : "Отправляю в DeepSeek…"), 180);
     v.tts_status = th_text_at(o, th->small, th->dim, "Голос: Максим", -1, 287);
     lv_obj_set_width(v.tts_status, 300);
     lv_obj_set_style_text_align(v.tts_status, LV_TEXT_ALIGN_CENTER, 0);
@@ -343,6 +345,18 @@ static const char *stt_error(pip_stt_error_t e)
     default: return "Повтори попытку";
     }
 }
+
+static const char *chat_error(pip_stt_error_t e)
+{
+    bool openai = pip_chat_uses_openai();
+    switch (e) {
+    case PIP_STT_ERR_KEY: return openai ? "Подключи OpenAI в браузере" : "Нужен ключ DeepSeek";
+    case PIP_STT_ERR_NETWORK: return openai ? "Нет связи с OpenAI" : "Нет связи с DeepSeek";
+    case PIP_STT_ERR_SERVICE: return openai ? "Ошибка сервера OpenAI" : "Ошибка сервера DeepSeek";
+    case PIP_STT_ERR_EMPTY: return openai ? "Пустой ответ OpenAI" : "Пустой ответ DeepSeek";
+    default: return stt_error(e);
+    }
+}
 static const char *dialog_rec_error(pip_rec_error_t e)
 {
     return e == PIP_REC_ERR_NO_INPUT ? "Нет доступа к микрофону" :
@@ -379,8 +393,7 @@ static void dialog_action(pip_dialog_action_t action)
     case DLG_ASK:
         if (!pip_chat_start_dialog()) {
             pip_chat_snapshot(&ui_chat);
-            dialog_fail(ui_chat.error == PIP_STT_ERR_KEY ? "Нужен ключ DeepSeek" :
-                ui_chat.error == PIP_STT_ERR_NETWORK ? "Нет связи с DeepSeek" : stt_error(ui_chat.error));
+            dialog_fail(chat_error(ui_chat.error));
         }
         break;
     case DLG_SPEAK:
@@ -424,9 +437,7 @@ static void dialog_update(const pip_rec_snapshot_t *in, const pip_stt_snapshot_t
                 event = DLG_OK;
             } else if (ui_chat.state != PIP_STT_RUNNING) {
                 event = DLG_ERROR;
-                v.dialog_error = ui_chat.error == PIP_STT_ERR_NETWORK ? "Нет связи с DeepSeek" :
-                    ui_chat.error == PIP_STT_ERR_SERVICE ? "Ошибка DeepSeek" :
-                    ui_chat.error == PIP_STT_ERR_KEY ? "Нужен ключ DeepSeek" : stt_error(ui_chat.error);
+                v.dialog_error = chat_error(ui_chat.error);
             }
             break;
         case DLG_TTS:
@@ -494,7 +505,7 @@ static void dialog_toggle(lv_event_t *e)
     if (st.busy) return;
     if (!st.key_set || !ui_chat.key_set) {
         v.dialogue = (pip_dialog_t){0};
-        v.dialog_error = !st.key_set ? "Нужен ключ Deepgram" : "Нужен ключ DeepSeek";
+        v.dialog_error = !st.key_set ? "Нужен ключ Deepgram" : chat_error(PIP_STT_ERR_KEY);
         tick(NULL);
         return;
     }
@@ -585,7 +596,7 @@ static void wake_arm(lv_event_t *e)
     pip_chat_snapshot(&ui_chat);
     if(st.busy) return;
     if(!st.key_set || !ui_chat.key_set) {
-        v.wake_note="Для диалога задай ключи Deepgram и DeepSeek";
+        v.wake_note=!st.key_set ? "Нужен ключ Deepgram" : chat_error(PIP_STT_ERR_KEY);
         tick(NULL); return;
     }
     wake_home_arm();
@@ -749,12 +760,10 @@ static void tick(lv_timer_t *t)
     dialog_update(&in, &st);
     if (v.chat_view && v.chat_text) {
         pip_chat_snapshot(&ui_chat);
-        const char *msg = ui_chat.state == PIP_STT_DONE ? ui_chat.reply : "DeepSeek отвечает…";
+        const char *msg = ui_chat.state == PIP_STT_DONE ? ui_chat.reply :
+            (pip_chat_uses_openai() ? "OpenAI отвечает…" : "DeepSeek отвечает…");
         if (ui_chat.state == PIP_STT_ERROR) {
-            msg = ui_chat.error == PIP_STT_ERR_NETWORK ? "Нет связи с DeepSeek" :
-                ui_chat.error == PIP_STT_ERR_SERVICE ? "Ошибка сервера DeepSeek" :
-                ui_chat.error == PIP_STT_ERR_KEY ? "Нужен ключ DeepSeek" :
-                ui_chat.error == PIP_STT_ERR_EMPTY ? "Пустой ответ DeepSeek" : stt_error(ui_chat.error);
+            msg = chat_error(ui_chat.error);
         } else if (ui_chat.state == PIP_STT_IDLE) msg = "Запрос отменён";
         label(v.chat_text, msg);
         if (ui_chat.state == PIP_STT_DONE && !v.auto_spoken) {

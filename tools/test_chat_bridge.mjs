@@ -53,3 +53,43 @@ await new Promise((resolve,reject)=>{
 });
 assert.equal(sent,2);
 console.log('DeepSeek browser request contract and bounded history passed (mock HTTP)');
+
+// OpenAI is a same-origin relay. Even if a DeepSeek key is present in RAM,
+// neither that key nor DeepSeek-specific parameters reach the relay.
+await new Promise((resolve,reject)=>{
+  const Module={_pip_stt_browser_complete:(id,kind,code)=>{
+    try { assert.equal(id,3); assert.equal(kind,0); assert.equal(code,200); assert.equal(read(1000),'Привет от OpenAI!'); resolve(); } catch(e){reject(e);}
+  }};
+  const relayFetch = async (url,options)=>{
+    assert.equal(url,'/api/openai/chat/completions');
+    assert.equal(options.headers.Authorization,undefined);
+    assert.equal(options.headers['Content-Type'],'application/json');
+    assert.equal(options.redirect,'error');
+    const data = JSON.parse(options.body);
+    assert.deepEqual(Object.keys(data),['messages']);
+    assert.deepEqual(data.messages.slice(1,-1),expectedHistory);
+    assert.equal(data.messages.at(-1).content,'Привет, Пип!');
+    return {status:200,text:async()=>JSON.stringify({choices:[{message:{content:'Привет от OpenAI!'}}]})};
+  };
+  bridge(3,2,0,100,200,encoder.encode('Привет, Пип!').length,1000,1024,400,500,200,4096,2,1024,heap,read,window,Module,relayFetch);
+});
+
+// Deepgram's speech-to-text URL, authorization scheme and binary format
+// must remain exactly as before when the LLM provider changes.
+put(0,'https://api.deepgram.com/v1/listen?model=nova-3&language=ru&smart_format=true');
+put(100,'dummy-stt-key');
+heap.set([82,73,70,70],200);
+await new Promise((resolve,reject)=>{
+  const Module={_pip_stt_browser_complete:(id,kind,code)=>{
+    try { assert.equal(id,4); assert.equal(kind,0); assert.equal(code,200); assert.equal(read(1000),'Проверка'); resolve(); } catch(e){reject(e);}
+  }};
+  const sttFetch = async (url,options)=>{
+    assert.equal(url,'https://api.deepgram.com/v1/listen?model=nova-3&language=ru&smart_format=true');
+    assert.equal(options.headers.Authorization,'Token dummy-stt-key');
+    assert.equal(options.headers['Content-Type'],'audio/wav');
+    assert.deepEqual([...options.body],[82,73,70,70]);
+    return {status:200,text:async()=>JSON.stringify({results:{channels:[{alternatives:[{transcript:'Проверка'}]}]}})};
+  };
+  bridge(4,0,0,100,200,4,1000,1024,400,500,200,0,0,1024,heap,read,window,Module,sttFetch);
+});
+console.log('OpenAI relay and unchanged Deepgram STT request passed (mock HTTP)');
