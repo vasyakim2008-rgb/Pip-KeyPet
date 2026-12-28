@@ -320,6 +320,34 @@ chatBox.querySelector('button').onclick = () => {
   if (ok) { input.value = ''; status.textContent = val ? 'Ключ задан на этот сеанс' : 'Ключ удалён'; }
   else status.textContent = 'Подожди завершения запроса';
 };
+// The voice dialogue uses the local relay so an OpenAI project key never enters WASM or browser storage.
+const openaiBox = document.createElement('details');
+openaiBox.style.cssText = 'margin-top:16px';
+openaiBox.innerHTML = '<summary>OpenAI — голосовой диалог</summary><p>Запусти локальный симулятор с OPENAI_API_KEY на сервере. Deepgram по-прежнему распознаёт речь и озвучивает ответ Максима.</p><p id="openai-active"></p><button type="button" id="openai-connect">Подключить OpenAI</button> <button type="button" id="openai-disconnect">Вернуться к DeepSeek</button><p id="openai-status" role="status"></p>';
+aiPanel.append(openaiBox);
+const openaiStatus = openaiBox.querySelector('#openai-status');
+const openaiConnect = openaiBox.querySelector('#openai-connect');
+const updateOpenaiActive = () => {
+    const active = M._sim_chat_openai_active?.() === 1;
+    openaiBox.querySelector('#openai-active').textContent = 'Для диалога выбран: ' + (active ? 'OpenAI' : 'DeepSeek');
+};
+updateOpenaiActive();
+setInterval(updateOpenaiActive, 500);
+openaiConnect.onclick = async () => {
+    openaiConnect.disabled = true;
+    try {
+        const res = await fetch('/api/openai/status', {cache:'no-store', redirect:'error', credentials:'omit', signal:AbortSignal.timeout(5000)});
+        if (!res.ok || !(await res.json()).configured) throw Error('Запусти python3 sim/serve.py с OPENAI_API_KEY. GitHub Pages не запускает этот сервер.');
+        if (!M._sim_chat_openai_set?.(1)) throw Error('Сначала останови текущий диалог.');
+        openaiStatus.textContent = 'OpenAI выбран. Теперь открой «Микрофон → Диалог».';
+    } catch (e) {
+        openaiStatus.textContent = 'Не удалось подключить: ' + e.message;
+    } finally { openaiConnect.disabled = false; updateOpenaiActive(); }
+};
+openaiBox.querySelector('#openai-disconnect').onclick = () => {
+    openaiStatus.textContent = M._sim_chat_openai_set?.(0) ? 'Выбран DeepSeek; его ключ не удалён.' : 'Сначала останови текущий диалог.';
+    updateOpenaiActive();
+};
 const field = id => apiBox.querySelector('#ai-'+id);
 const presets={deepseek:['https://api.deepseek.com/chat/completions','deepseek-flash'],openai:['https://api.openai.com/v1/chat/completions','gpt-4o-mini'],gemini:['https://generativelanguage.googleapis.com/v1beta/openai/chat/completions','']};
 let historyAI=[];

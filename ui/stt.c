@@ -42,6 +42,7 @@ static double speech_pos;
 static unsigned speech_volume = 100;
 #ifdef __EMSCRIPTEN__
 static uint8_t *browser_tts_pending;
+static bool browser_openai;
 #endif
 static char token[PIP_STT_KEY_MAX + 1], chat_token[PIP_STT_KEY_MAX + 1];
 static unsigned generation;
@@ -220,10 +221,35 @@ bool pip_chat_set_key(const char *key)
     wipe(chat_token, sizeof chat_token);
     if (key[0]) strcpy(chat_token, key);
     chat.key_set = chat_token[0] != 0;
+#ifdef __EMSCRIPTEN__
+    browser_openai = false; /* explicitly saving a DeepSeek key selects DeepSeek */
+#endif
     clear_chat();
     unlock();
     return true;
 }
+bool pip_chat_uses_openai(void)
+{
+#ifdef __EMSCRIPTEN__
+    return browser_openai;
+#else
+    return false;
+#endif
+}
+#ifdef __EMSCRIPTEN__
+bool pip_chat_set_browser_openai(bool enabled)
+{
+    if (!lock()) return false;
+    if (s.busy || dialog_history) { unlock(); return false; }
+    if (browser_openai != enabled) {
+        browser_openai = enabled;
+        chat.key_set = enabled || chat_token[0] != 0;
+        clear_chat();
+    }
+    unlock();
+    return true;
+}
+#endif
 void pip_chat_snapshot(pip_chat_snapshot_t *out)
 {
     if (!out) return;
@@ -477,7 +503,9 @@ EM_JS(void, browser_abort, (), {
    kind: 0 OK, 1 network/timeout, 2 invalid reply, 3 HTTP rejection. */
 EM_JS(void, browser_request, (unsigned id, int is_chat, const char *url, const char *key, const uint8_t *wav, int len, char *out, int cap, const char *system_prompt, const char *model, int max_tokens, const char *context, int context_count, int stride), {
     const data = HEAPU8.slice(wav, wav + len);
-    const endpoint = UTF8ToString(url), secret = UTF8ToString(key);
+    const openai = is_chat === 2;
+    const endpoint = openai ? "/api/openai/chat/completions" : UTF8ToString(url);
+    const secret = openai ? "" : UTF8ToString(key);
     const controller = new AbortController();
     window.pipSTTController = controller;
     const timer = setTimeout(() => controller.abort(), is_chat ? 35000 : 25000);
@@ -498,11 +526,13 @@ EM_JS(void, browser_request, (unsigned id, int is_chat, const char *url, const c
                         {role:"assistant",content:UTF8ToString(context+i*stride*2+stride)});
                 }
                 messages.push({role:"user",content:new TextDecoder().decode(data)});
-                payload = JSON.stringify({model:UTF8ToString(model),max_tokens,stream:false,thinking:{type:"disabled"},messages});
+                payload = JSON.stringify(openai ? {messages} :
+                    {model:UTF8ToString(model),max_tokens,stream:false,thinking:{type:"disabled"},messages});
             }
+            const headers = {"Content-Type": is_chat ? "application/json" : "audio/wav"};
+            if (!openai) headers.Authorization = (is_chat ? "Bearer " : "Token ") + secret;
             const res = await fetch(endpoint, {method: "POST", redirect: "error", credentials: "omit",
-                signal: controller.signal, headers: {"Authorization": (is_chat ? "Bearer " : "Token ") + secret,
-                    "Content-Type": is_chat ? "application/json" : "audio/wav"}, body: payload});
+                signal: controller.signal, headers, body: payload});
             if (res.status !== 200) { finish(3, res.status, ""); return; }
             const raw = await res.text();
             if (raw.length > 32768) { finish(2, 200, ""); return; }
@@ -686,7 +716,11 @@ static bool chat_start(bool use_history)
     j->wav = large_alloc(j->capacity);
     if (!j->wav) { delete_job(j); fail_chat(PIP_STT_ERR_MEMORY); unlock(); return false; }
     memcpy(j->wav, s.transcript, j->capacity);
+#ifdef __EMSCRIPTEN__
+    if (!browser_openai) strcpy(j->key, chat_token);
+#else
     strcpy(j->key, chat_token);
+#endif
     j->id = active_id = ++generation;
     active_chat = true;
     active_tts = false;
@@ -701,7 +735,7 @@ static bool chat_start(bool use_history)
     unlock();
 #else
     unlock();
-    browser_request(j->id, 1, PIP_CHAT_URL, j->key, j->wav, (int)j->length, browser_out, sizeof browser_out,
+    browser_request(j->id, browser_openai ? 2 : 1, PIP_CHAT_URL, j->key, j->wav, (int)j->length, browser_out, sizeof browser_out,
         PIP_CHAT_SYSTEM, PIP_CHAT_MODEL, PIP_CHAT_MAX_TOKENS,
         j->history ? (const char *)j->history->pairs : NULL, j->history ? j->history->count : 0, PIP_STT_TEXT_MAX);
     delete_job(j);
