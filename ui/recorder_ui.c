@@ -31,7 +31,10 @@ static struct {
     bool dialog_mode;
     const char *dialog_error;
     char dialog_message[PIP_STT_TEXT_MAX*2+32];
-    lv_timer_t *timer;
+    lv_timer_t *timer, *anim_timer;
+    lv_obj_t *anim_panel, *anim_parts[9];
+    unsigned anim_state, anim_level;
+    uint32_t anim_since;
     bool result_shown, chat_key, chat_view, auto_spoken;
     uint32_t last_input;
     unsigned received;
@@ -157,6 +160,9 @@ static void label(lv_obj_t *o, const char *txt)
 }
 static void close_overlay(lv_event_t *e)
 {
+    if (v.anim_timer) { lv_timer_delete(v.anim_timer); v.anim_timer = NULL; }
+    v.anim_panel = NULL;
+    v.anim_state = 0;
     (void)e;
     if (v.wake_mode) {
         if(v.wake_training) { source(false); pip_rec_cancel(); }
@@ -407,6 +413,83 @@ static void dialog_action(pip_dialog_action_t action)
     default: break;
     }
 }
+/* Monochrome dialogue visuals. No network calls or additional audio capture. */
+static unsigned triangle(unsigned t, unsigned period)
+{
+    t %= period;
+    return t < period/2 ? t*200/period : (period-t)*200/period;
+}
+static void dialog_anim_frame(lv_timer_t *timer)
+{
+    (void)timer;
+    if (!v.anim_panel || !v.anim_state) return;
+    unsigned t = lv_tick_elaps(v.anim_since);
+    static const int dx[8]={0,35,50,35,0,-35,-50,-35};
+    static const int dy[8]={-50,-35,0,35,50,35,0,-35};
+    for (unsigned i=0;i<9;i++) {
+        int x=0,y=0,w=12,h=12;
+        unsigned opa=255;
+        bool visible=true;
+        switch(v.anim_state) {
+        case 1: case 4: /* listen / speak */
+            x=((int)i-4)*23; w=10;
+            h=10+(int)(triangle(t+i*87, v.anim_state==1?680:420) *
+                (v.anim_state==1? (15+v.anim_level*85/100):100)/100);
+            break;
+        case 2: /* recognition */
+            visible=i<3; x=((int)i-1)*32; y=-(int)triangle(t+i*150,900)/4;
+            break;
+        case 3: /* thinking */
+            visible=i<8; x=dx[i%8]; y=dy[i%8];
+            opa=45+((i+8-(t/100)%8)%8)*30;
+            break;
+        case 5: /* preparing voice / connection */
+            visible=i<2;
+            w=h=i==0?16:20+(int)triangle(t,1400);
+            opa=i==0?255:35+triangle(t+700,1400);
+            break;
+        case 6: /* error */
+            visible=i<2; w=9; h=65;
+            break;
+        default: visible=false; break;
+        }
+        lv_obj_t *o=v.anim_parts[i];
+        if (!visible) { lv_obj_add_flag(o,LV_OBJ_FLAG_HIDDEN); continue; }
+        lv_obj_remove_flag(o,LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_size(o,w,h);
+        lv_obj_align(o,LV_ALIGN_CENTER,x,y);
+        lv_obj_set_style_bg_opa(o,(lv_opa_t)opa,0);
+        lv_obj_set_style_transform_rotation(o,v.anim_state==6?(i==0?450:-450):0,0);
+        lv_obj_set_style_transform_pivot_x(o,w/2,0);
+        lv_obj_set_style_transform_pivot_y(o,h/2,0);
+    }
+}
+static void dialog_anim_update(const pip_rec_snapshot_t *in)
+{
+    if (!v.anim_panel) return;
+    unsigned state=0;
+    switch(v.dialogue.phase) {
+    case DLG_LISTEN: state=in->received_ms?1:5; break;
+    case DLG_STT: state=2; break;
+    case DLG_CHAT: state=3; break;
+    case DLG_TTS: {
+        pip_tts_snapshot_t t; pip_tts_snapshot(&t);
+        state=t.state==PIP_TTS_PLAYING?4:5; break;
+    }
+    case DLG_ENDED: if(v.dialogue.reason==DLG_REASON_ERROR) state=6; break;
+    case DLG_IDLE: if(v.dialog_error) state=6; break;
+    default: break;
+    }
+    v.anim_level=in->rms>6000?100:in->rms*100/6000;
+    if(state!=v.anim_state) { v.anim_state=state; v.anim_since=lv_tick_get(); }
+    /* Restore transcript automatically when idle or after a short error cue. */
+    if(!state || (state==6 && lv_tick_elaps(v.anim_since)>1100)) {
+        lv_obj_add_flag(v.anim_panel,LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_remove_flag(v.anim_panel,LV_OBJ_FLAG_HIDDEN);
+        dialog_anim_frame(NULL);
+    }
+}
 static void dialog_update(const pip_rec_snapshot_t *in, const pip_stt_snapshot_t *st)
 {
     if (!v.dialog_mode) return;
@@ -472,6 +555,7 @@ static void dialog_update(const pip_rec_snapshot_t *in, const pip_stt_snapshot_t
         break;
     default: break;
     }
+    dialog_anim_update(in);
     label(v.dialog_status, status);
     if (v.dialog_message[0]) label(v.dialog_text, v.dialog_message);
     char note[96];
@@ -542,6 +626,23 @@ static void open_dialog(lv_event_t *e)
     v.dialog_status = th_text_at(o, th->body, th->text, "Готов к диалогу", -1, 83);
     v.dialog_text = text_area(o, "Нажми «Начать». Пип будет отвечать сам. Скажи «Пип, стоп» для выхода.", 164);
     lv_obj_align(lv_obj_get_parent(v.dialog_text), LV_ALIGN_TOP_MID, 0, 123);
+    v.anim_panel=lv_obj_create(o);
+    lv_obj_remove_style_all(v.anim_panel);
+    lv_obj_set_size(v.anim_panel,326,164);
+    lv_obj_align(v.anim_panel,LV_ALIGN_TOP_MID,0,123);
+    lv_obj_set_style_bg_color(v.anim_panel,lv_color_hex(0x000000),0);
+    lv_obj_set_style_bg_opa(v.anim_panel,LV_OPA_COVER,0);
+    lv_obj_set_style_radius(v.anim_panel,16,0);
+    lv_obj_remove_flag(v.anim_panel,LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    for(unsigned i=0;i<9;i++) {
+        lv_obj_t *p=v.anim_parts[i]=lv_obj_create(v.anim_panel);
+        lv_obj_remove_style_all(p);
+        lv_obj_set_style_bg_color(p,lv_color_hex(0xffffff),0);
+        lv_obj_set_style_radius(p,LV_RADIUS_CIRCLE,0);
+        lv_obj_remove_flag(p,LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    }
+    lv_obj_add_flag(v.anim_panel,LV_OBJ_FLAG_HIDDEN);
+    v.anim_timer=lv_timer_create(dialog_anim_frame,33,NULL);
     v.dialog_note = th_text_at(o, th->small, th->dim, "", -1, 300);
     lv_obj_set_width(v.dialog_note, 310);
     lv_obj_set_style_text_align(v.dialog_note, LV_TEXT_ALIGN_CENTER, 0);
